@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import random
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -152,3 +153,61 @@ def load_sample(conn: sqlite3.Connection, sample_path: Path, batch_size: int) ->
     )
     conn.commit()
     return header
+
+
+def ensure_assignments(conn: sqlite3.Connection, rater_id: str, phase: str) -> None:
+    """Create this rater's shuffled order for the phase, once.
+
+    The permutation is seeded per rater and phase so it is reproducible, and
+    persisted so it survives restarts.
+    """
+    existing = conn.execute(
+        "SELECT count(*) FROM assignments WHERE rater_id = ? AND phase = ?",
+        (rater_id, phase),
+    ).fetchone()[0]
+    if existing:
+        return
+
+    sample_ids = [
+        r[0] for r in conn.execute("SELECT sample_id FROM samples ORDER BY draw_order")
+    ]
+    rng = random.Random(f"{rater_id}:{phase}")
+    rng.shuffle(sample_ids)
+    conn.executemany(
+        "INSERT INTO assignments (rater_id, sample_id, phase, display_order)"
+        " VALUES (?, ?, ?, ?)",
+        [(rater_id, sid, phase, i) for i, sid in enumerate(sample_ids)],
+    )
+    conn.commit()
+
+
+def next_sample(conn: sqlite3.Connection, rater_id: str, phase: str):
+    """The first sample this rater has not yet judged in this phase."""
+    return conn.execute(
+        """
+        SELECT s.* FROM assignments a
+        JOIN samples s ON s.sample_id = a.sample_id
+        WHERE a.rater_id = ? AND a.phase = ?
+          AND NOT EXISTS (
+              SELECT 1 FROM judgments j
+              WHERE j.rater_id = a.rater_id
+                AND j.sample_id = a.sample_id
+                AND j.phase = a.phase
+          )
+        ORDER BY a.display_order
+        LIMIT 1
+        """,
+        (rater_id, phase),
+    ).fetchone()
+
+
+def progress(conn: sqlite3.Connection, rater_id: str, phase: str) -> tuple[int, int]:
+    judged = conn.execute(
+        "SELECT count(DISTINCT sample_id) FROM judgments WHERE rater_id = ? AND phase = ?",
+        (rater_id, phase),
+    ).fetchone()[0]
+    total = conn.execute(
+        "SELECT count(*) FROM assignments WHERE rater_id = ? AND phase = ?",
+        (rater_id, phase),
+    ).fetchone()[0]
+    return judged, total

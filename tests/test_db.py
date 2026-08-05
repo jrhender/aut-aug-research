@@ -170,3 +170,98 @@ def test_load_sample_same_file_same_batch_size_reload_still_succeeds(tmp_path):
     cfg = dict(conn.execute("SELECT key, value FROM run_config"))
     assert cfg["batch_size"] == "3"
     assert cfg["n_samples_loaded"] == "3"
+
+
+from h1.db import ensure_assignments, next_sample, progress
+
+
+def _loaded(tmp_path, n=5, batch=5):
+    conn = connect(tmp_path / "r.sqlite")
+    load_sample(conn, _sample_file(tmp_path, n=n), batch_size=batch)
+    return conn
+
+
+def test_assignments_cover_the_live_batch(tmp_path):
+    conn = _loaded(tmp_path)
+    ensure_assignments(conn, "alice", "blind")
+    n = conn.execute(
+        "SELECT count(*) FROM assignments WHERE rater_id='alice' AND phase='blind'"
+    ).fetchone()[0]
+    assert n == 5
+
+
+def test_each_rater_gets_a_different_order(tmp_path):
+    conn = _loaded(tmp_path, n=30, batch=30)
+    ensure_assignments(conn, "alice", "blind")
+    ensure_assignments(conn, "bob", "blind")
+    alice = [
+        r[0]
+        for r in conn.execute(
+            "SELECT sample_id FROM assignments WHERE rater_id='alice' ORDER BY display_order"
+        )
+    ]
+    bob = [
+        r[0]
+        for r in conn.execute(
+            "SELECT sample_id FROM assignments WHERE rater_id='bob' ORDER BY display_order"
+        )
+    ]
+    assert sorted(alice) == sorted(bob)
+    assert alice != bob
+
+
+def test_assignments_are_stable_across_calls(tmp_path):
+    conn = _loaded(tmp_path, n=30, batch=30)
+    ensure_assignments(conn, "alice", "blind")
+    first = [
+        r[0]
+        for r in conn.execute(
+            "SELECT sample_id FROM assignments WHERE rater_id='alice' ORDER BY display_order"
+        )
+    ]
+    ensure_assignments(conn, "alice", "blind")
+    second = [
+        r[0]
+        for r in conn.execute(
+            "SELECT sample_id FROM assignments WHERE rater_id='alice' ORDER BY display_order"
+        )
+    ]
+    assert first == second
+
+
+def test_next_sample_follows_display_order(tmp_path):
+    conn = _loaded(tmp_path)
+    ensure_assignments(conn, "alice", "blind")
+    expected = conn.execute(
+        "SELECT sample_id FROM assignments WHERE rater_id='alice' ORDER BY display_order"
+    ).fetchone()[0]
+    assert next_sample(conn, "alice", "blind")["sample_id"] == expected
+
+
+def test_next_sample_returns_none_when_finished(tmp_path):
+    conn = _loaded(tmp_path, n=1, batch=1)
+    ensure_assignments(conn, "alice", "blind")
+    sid = next_sample(conn, "alice", "blind")["sample_id"]
+    conn.execute(
+        "INSERT INTO judgments (rater_id, sample_id, phase, label, confidence,"
+        " started_at, submitted_at, harness_version)"
+        " VALUES ('alice', ?, 'blind', 'Learning', 'high', 't', 't', 'v')",
+        (sid,),
+    )
+    conn.commit()
+    assert next_sample(conn, "alice", "blind") is None
+
+
+def test_progress_counts_distinct_judged_samples(tmp_path):
+    conn = _loaded(tmp_path, n=3, batch=3)
+    ensure_assignments(conn, "alice", "blind")
+    sid = next_sample(conn, "alice", "blind")["sample_id"]
+    for _ in range(2):  # a revision must not double-count
+        conn.execute(
+            "INSERT INTO judgments (rater_id, sample_id, phase, label, confidence,"
+            " started_at, submitted_at, harness_version)"
+            " VALUES ('alice', ?, 'blind', 'Learning', 'high', 't', 't', 'v')",
+            (sid,),
+        )
+    conn.commit()
+    assert progress(conn, "alice", "blind") == (1, 3)
