@@ -103,6 +103,12 @@ def load_sample(conn: sqlite3.Connection, sample_path: Path, batch_size: int) ->
         raise ValueError(
             "this store was loaded from a different sample file; use a new database"
         )
+    if existing.get("batch_size") not in (None, str(batch_size)):
+        raise ValueError(
+            "this store was loaded with a different batch_size "
+            f"({existing['batch_size']} != {batch_size}); batch_size is fixed "
+            "for the life of a database, use a new database to load a larger batch"
+        )
 
     records = [json.loads(line) for line in sample_path.read_text().splitlines() if line]
     header = next(r for r in records if r["record_type"] == "header")
@@ -138,6 +144,7 @@ def load_sample(conn: sqlite3.Connection, sample_path: Path, batch_size: int) ->
         "INSERT OR REPLACE INTO run_config (key, value) VALUES (?, ?)",
         [
             ("batch_size", str(batch_size)),
+            ("n_samples_loaded", str(len(samples))),
             ("sample_sha256", digest),
             ("harness_version", h1.__version__),
             ("loaded_at", datetime.now(UTC).isoformat()),

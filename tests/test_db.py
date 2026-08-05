@@ -89,3 +89,84 @@ def test_conversation_round_trips(tmp_path):
     load_sample(conn, _sample_file(tmp_path), batch_size=1)
     row = conn.execute("SELECT conversation_json FROM samples").fetchone()
     assert json.loads(row["conversation_json"]) == [{"role": "user", "content": "msg 0"}]
+
+
+def _scrambled_sample_file(tmp_path):
+    """A sample file whose file order does NOT match draw_order.
+
+    Distinct from `_sample_file`, which always emits records in ascending
+    draw_order, so it cannot tell "sorted by draw_order" apart from a bug
+    that just slices the first batch_size records in file order. This
+    fixture emits draw_order 4, 1, 3, 0, 2 in that file order, so a
+    file-order slice of batch_size=3 would select {4, 1, 3} while a correct
+    draw_order sort selects {0, 1, 2}.
+    """
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    path = tmp_path / "scrambled.jsonl"
+    lines = [json.dumps({"record_type": "header", "seed": 1})]
+    for draw_order in (4, 1, 3, 0, 2):
+        lines.append(
+            json.dumps(
+                {
+                    "record_type": "sample",
+                    "sample_id": f"s{draw_order}",
+                    "conversation_hash": f"h{draw_order}",
+                    "conversation": [{"role": "user", "content": f"msg {draw_order}"}],
+                    "n_turns": 1,
+                    "primary_task_id": "101",
+                    "primary_task_statement": "Debug software.",
+                    "gwa_id": "4.A.3.b.1",
+                    "gwa_name": "Interacting With Computers",
+                    "n_matched_tasks": 1,
+                    "draw_order": draw_order,
+                    "model": "m",
+                    "timestamp": "2024-01-01",
+                    "toxic": False,
+                    "redacted": False,
+                }
+            )
+        )
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def test_load_sample_selects_by_draw_order_not_file_order(tmp_path):
+    conn = connect(tmp_path / "r.sqlite")
+    load_sample(conn, _scrambled_sample_file(tmp_path), batch_size=3)
+    orders = [
+        r[0] for r in conn.execute("SELECT draw_order FROM samples ORDER BY draw_order")
+    ]
+    assert orders == [0, 1, 2]
+
+
+def test_load_sample_refuses_a_different_batch_size(tmp_path):
+    conn = connect(tmp_path / "r.sqlite")
+    path = _sample_file(tmp_path, n=5)
+    load_sample(conn, path, batch_size=5)
+    with pytest.raises(ValueError, match="batch_size"):
+        load_sample(conn, path, batch_size=3)
+    # the rejected call must not have mutated the store
+    assert conn.execute("SELECT count(*) FROM samples").fetchone()[0] == 5
+    cfg = dict(conn.execute("SELECT key, value FROM run_config"))
+    assert cfg["batch_size"] == "5"
+    assert cfg["n_samples_loaded"] == "5"
+
+
+def test_load_sample_over_request_records_actual_rows_loaded(tmp_path):
+    conn = connect(tmp_path / "r.sqlite")
+    load_sample(conn, _sample_file(tmp_path, n=5), batch_size=1000)
+    assert conn.execute("SELECT count(*) FROM samples").fetchone()[0] == 5
+    cfg = dict(conn.execute("SELECT key, value FROM run_config"))
+    assert cfg["batch_size"] == "1000"
+    assert cfg["n_samples_loaded"] == "5"
+
+
+def test_load_sample_same_file_same_batch_size_reload_still_succeeds(tmp_path):
+    conn = connect(tmp_path / "r.sqlite")
+    path = _sample_file(tmp_path, n=5)
+    load_sample(conn, path, batch_size=3)
+    load_sample(conn, path, batch_size=3)
+    assert conn.execute("SELECT count(*) FROM samples").fetchone()[0] == 3
+    cfg = dict(conn.execute("SELECT key, value FROM run_config"))
+    assert cfg["batch_size"] == "3"
+    assert cfg["n_samples_loaded"] == "3"
