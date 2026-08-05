@@ -1,0 +1,147 @@
+"""SQLite store for the rating harness."""
+
+import hashlib
+import json
+import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
+
+import h1
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS samples (
+    sample_id              TEXT PRIMARY KEY,
+    conversation_hash      TEXT NOT NULL,
+    conversation_json      TEXT NOT NULL,
+    n_turns                INTEGER NOT NULL,
+    primary_task_id        TEXT,
+    primary_task_statement TEXT,
+    gwa_id                 TEXT NOT NULL,
+    gwa_name               TEXT NOT NULL,
+    n_matched_tasks        INTEGER NOT NULL,
+    draw_order             INTEGER NOT NULL UNIQUE,
+    model                  TEXT,
+    timestamp              TEXT,
+    toxic                  INTEGER,
+    redacted               INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS run_config (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS assignments (
+    rater_id      TEXT NOT NULL,
+    sample_id     TEXT NOT NULL,
+    phase         TEXT NOT NULL,
+    display_order INTEGER NOT NULL,
+    PRIMARY KEY (rater_id, sample_id, phase)
+);
+
+CREATE TABLE IF NOT EXISTS judgments (
+    judgment_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    rater_id         TEXT NOT NULL,
+    sample_id        TEXT NOT NULL,
+    phase            TEXT NOT NULL,
+    label            TEXT,
+    confidence       TEXT,
+    adequacy         INTEGER,
+    note             TEXT,
+    unratable_reason TEXT,
+    started_at       TEXT NOT NULL,
+    submitted_at     TEXT NOT NULL,
+    harness_version  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS classifier_labels (
+    sample_id      TEXT PRIMARY KEY,
+    label          TEXT NOT NULL,
+    model_id       TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    run_id         TEXT NOT NULL
+);
+"""
+
+_SAMPLE_COLUMNS = (
+    "sample_id",
+    "conversation_hash",
+    "conversation_json",
+    "n_turns",
+    "primary_task_id",
+    "primary_task_statement",
+    "gwa_id",
+    "gwa_name",
+    "n_matched_tasks",
+    "draw_order",
+    "model",
+    "timestamp",
+    "toxic",
+    "redacted",
+)
+
+
+def connect(path) -> sqlite3.Connection:
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.executescript(SCHEMA)
+    conn.commit()
+    return conn
+
+
+def load_sample(conn: sqlite3.Connection, sample_path: Path, batch_size: int) -> dict:
+    """Load the first batch_size samples by draw_order into the store.
+
+    Idempotent for the same file. Refuses a different file, so a store can
+    never mix draws.
+    """
+    sample_path = Path(sample_path)
+    digest = hashlib.sha256(sample_path.read_bytes()).hexdigest()
+    existing = dict(conn.execute("SELECT key, value FROM run_config"))
+    if existing.get("sample_sha256") not in (None, digest):
+        raise ValueError(
+            "this store was loaded from a different sample file; use a new database"
+        )
+
+    records = [json.loads(line) for line in sample_path.read_text().splitlines() if line]
+    header = next(r for r in records if r["record_type"] == "header")
+    samples = sorted(
+        (r for r in records if r["record_type"] == "sample"),
+        key=lambda r: r["draw_order"],
+    )[:batch_size]
+
+    conn.executemany(
+        f"INSERT OR REPLACE INTO samples ({','.join(_SAMPLE_COLUMNS)}) "
+        f"VALUES ({','.join('?' * len(_SAMPLE_COLUMNS))})",
+        [
+            (
+                s["sample_id"],
+                s["conversation_hash"],
+                json.dumps(s["conversation"]),
+                s["n_turns"],
+                s["primary_task_id"],
+                s["primary_task_statement"],
+                s["gwa_id"],
+                s["gwa_name"],
+                s["n_matched_tasks"],
+                s["draw_order"],
+                s["model"],
+                s["timestamp"],
+                int(bool(s["toxic"])),
+                int(bool(s["redacted"])),
+            )
+            for s in samples
+        ],
+    )
+    conn.executemany(
+        "INSERT OR REPLACE INTO run_config (key, value) VALUES (?, ?)",
+        [
+            ("batch_size", str(batch_size)),
+            ("sample_sha256", digest),
+            ("harness_version", h1.__version__),
+            ("loaded_at", datetime.now(UTC).isoformat()),
+        ],
+    )
+    conn.commit()
+    return header
