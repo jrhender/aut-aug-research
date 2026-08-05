@@ -1,0 +1,11 @@
+data/
+*.sqlite
+*.sqlite-journal
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+out/
+.superpowers/
+.claude/settings.local.json
+.claude/worktrees/
