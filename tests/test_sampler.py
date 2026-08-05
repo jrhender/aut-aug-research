@@ -61,6 +61,37 @@ def test_a_smaller_quota_selects_a_subset_of_a_larger_one():
         assert ids == large_by[gwa][: len(ids)]
 
 
+def test_ragged_strata_draw_order_density_and_nesting():
+    # Sizes deliberately unequal (8, 3, 1) with quotas that straddle a
+    # stratum's actual size, so a broken implementation that shuffles
+    # after slicing (or otherwise makes per_stratum affect the RNG
+    # sequence) would silently break nesting even though every equal-size
+    # test in this file still passes.
+    rows = _rows({"A": 8, "B": 3, "C": 1})
+
+    out = draw(rows, per_stratum=5, seed=SEED)
+    assert [r["draw_order"] for r in out] == list(range(len(out)))
+    per_gwa = {}
+    for r in out:
+        per_gwa[r["gwa_id"]] = per_gwa.get(r["gwa_id"], 0) + 1
+    assert per_gwa == {"A": 5, "B": 3, "C": 1}
+    assert len(out) == 9
+
+    # B (size 3) is exhausted at both quotas below: min(3, 3) == min(5, 3).
+    small = draw(rows, per_stratum=3, seed=SEED)
+    large = draw(rows, per_stratum=5, seed=SEED)
+
+    def by_gwa(out):
+        acc = {}
+        for r in out:
+            acc.setdefault(r["gwa_id"], []).append(r["sample_id"])
+        return acc
+
+    small_by, large_by = by_gwa(small), by_gwa(large)
+    for gwa, ids in small_by.items():
+        assert ids == large_by[gwa][: len(ids)]
+
+
 def test_is_deterministic_under_a_fixed_seed():
     rows = _rows({"A": 20, "B": 20})
     a = [r["sample_id"] for r in draw(rows, per_stratum=8, seed=SEED)]
