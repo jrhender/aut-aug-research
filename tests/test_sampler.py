@@ -1,4 +1,9 @@
-from h1.sampler import draw
+import json
+
+import pytest
+
+from h1.onet import Crosswalk
+from h1.sampler import build_rows, draw, project_conversation, write_sample
 
 SEED = 20260805
 
@@ -110,3 +115,120 @@ def test_does_not_mutate_the_input_rows():
     rows = _rows({"A": 5})
     draw(rows, per_stratum=8, seed=SEED)
     assert all("draw_order" not in r for r in rows)
+
+
+def _crosswalk() -> Crosswalk:
+    return Crosswalk(
+        task_to_gwa={"101": "4.A.3.b.1", "102": "4.A.2.b.2"},
+        gwa_names={"4.A.3.b.1": "Interacting With Computers", "4.A.2.b.2": "Thinking Creatively"},
+        task_statements={"101": "Debug software.", "102": "Write copy."},
+    )
+
+
+def _task(task_id, text="t"):
+    return {"task_id": task_id, "task_text": text}
+
+
+def _records() -> list[dict]:
+    # Shape matches the real corpus: matched_tasks_filtered is a list of
+    # {task_id, task_text} structs, not bare ids.
+    return [
+        {
+            "conversation_hash": "h1", "turn": 1, "model": "m",
+            "timestamp": "2024-01-01", "toxic": False, "redacted": False,
+            "matched_tasks_filtered": [_task("101")],
+        },
+        {
+            "conversation_hash": "h2", "turn": 2, "model": "m",
+            "timestamp": "2024-01-01", "toxic": False, "redacted": False,
+            "matched_tasks_filtered": [_task("102"), _task("101")],
+        },
+        {
+            "conversation_hash": "h3", "turn": 3, "model": "m",
+            "timestamp": "2024-01-01", "toxic": False, "redacted": False,
+            "matched_tasks_filtered": [_task("999")],
+        },
+        {
+            "conversation_hash": "h4", "turn": 4, "model": "m",
+            "timestamp": "2024-01-01", "toxic": False, "redacted": False,
+            "matched_tasks_filtered": [],
+        },
+    ]
+
+
+def test_build_rows_maps_primary_task_to_stratum():
+    rows, _ = build_rows(_records(), _crosswalk(), shard="s0.parquet")
+    by_hash = {r["conversation_hash"]: r for r in rows}
+    assert by_hash["h1"]["gwa_id"] == "4.A.3.b.1"
+    assert by_hash["h1"]["gwa_name"] == "Interacting With Computers"
+
+
+def test_build_rows_uses_the_first_matched_task_and_counts_the_rest():
+    rows, _ = build_rows(_records(), _crosswalk(), shard="s0.parquet")
+    by_hash = {r["conversation_hash"]: r for r in rows}
+    assert by_hash["h2"]["primary_task_id"] == "102"
+    assert by_hash["h2"]["gwa_id"] == "4.A.2.b.2"
+    assert by_hash["h2"]["n_matched_tasks"] == 2
+
+
+def test_build_rows_reports_rather_than_hides_unmappable_conversations():
+    rows, stats = build_rows(_records(), _crosswalk(), shard="s0.parquet")
+    assert {r["conversation_hash"] for r in rows} == {"h1", "h2"}
+    assert stats == {"total": 4, "no_matched_task": 1, "unmappable_task": 1, "mapped": 2}
+
+
+def test_build_rows_tags_the_shard_so_pass_two_can_find_the_row():
+    rows, _ = build_rows(_records(), _crosswalk(), shard="s7.parquet")
+    assert all(r["shard"] == "s7.parquet" for r in rows)
+
+
+def test_build_rows_carries_turn_count_and_covariates():
+    rows, _ = build_rows(_records(), _crosswalk(), shard="s0.parquet")
+    by_hash = {r["conversation_hash"]: r for r in rows}
+    assert by_hash["h1"]["n_turns"] == 1
+    assert by_hash["h1"]["model"] == "m"
+    assert by_hash["h1"]["toxic"] is False
+
+
+def test_build_rows_does_not_read_conversation_text():
+    # Pass 1 records carry no conversation key at all; build_rows must cope.
+    rows, _ = build_rows(_records(), _crosswalk(), shard="s0.parquet")
+    assert all("conversation" not in r for r in rows)
+
+
+def test_project_conversation_keeps_only_role_and_content():
+    raw = [
+        {
+            "role": "user", "content": "hi", "hashed_ip": "abc",
+            "header": {"user-agent": "Mozilla"}, "openai_id": "x",
+            "usage": {"total_tokens": 5}, "toxic": False,
+        },
+        {"role": "assistant", "content": "hello", "hashed_ip": "def"},
+    ]
+    assert project_conversation(raw) == [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hello"},
+    ]
+
+
+def test_write_sample_emits_a_header_line_then_samples(tmp_path):
+    rows, _ = build_rows(_records(), _crosswalk(), shard="s0.parquet")
+    for i, r in enumerate(rows):
+        r["draw_order"] = i
+        r["sample_id"] = f"s{i}"
+        r["conversation"] = [{"role": "user", "content": "hi"}]
+    out = tmp_path / "sample.jsonl"
+    write_sample(out, rows, header={"seed": 20260805})
+
+    lines = [json.loads(line) for line in out.read_text().splitlines()]
+    assert lines[0]["record_type"] == "header"
+    assert lines[0]["seed"] == 20260805
+    assert all(line["record_type"] == "sample" for line in lines[1:])
+    assert len(lines) == len(rows) + 1
+
+
+def test_write_sample_refuses_to_overwrite(tmp_path):
+    out = tmp_path / "sample.jsonl"
+    out.write_text("existing\n")
+    with pytest.raises(FileExistsError):
+        write_sample(out, [], header={})

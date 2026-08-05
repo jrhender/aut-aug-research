@@ -80,3 +80,98 @@ sampling quota in Task 6, per the live risk flagged in spec §10.
   join-rate question this probe was scoped to answer.
 - No production code shipped from this task, per the brief. Only the probe
   script and this findings note are new files.
+
+## Update (Task 6): the real draw
+
+Task 6 wired `h1.sampler` to the full 41-shard corpus and wrote the frozen
+`out/sample.jsonl` pre-registration artifact. Command run:
+
+```
+UV_CACHE_DIR=.uv-cache uv run python -m h1.sampler \
+  --oei-dir /Users/john/.cache/huggingface/hub/datasets--umich-fatml--OpenEconIndex/snapshots/db3fd2079ad7c2706526e19aafda37701c5883ad \
+  --out out/sample.jsonl
+```
+
+### Printed header
+
+```json
+{
+  "seed": 20260805,
+  "per_stratum": 8,
+  "sampler_version": "0.1.0",
+  "oei_dir": "/Users/john/.cache/huggingface/hub/datasets--umich-fatml--OpenEconIndex/snapshots/db3fd2079ad7c2706526e19aafda37701c5883ad",
+  "drawn_at": "2026-08-05T19:07:54.673092+00:00",
+  "frame_stats": {
+    "total": 1674316,
+    "no_matched_task": 872716,
+    "unmappable_task": 15,
+    "mapped": 801585
+  },
+  "realized_allocation": {
+    "4.A.1.a.1": 8, "4.A.1.a.2": 8, "4.A.1.b.1": 8, "4.A.1.b.2": 8, "4.A.1.b.3": 8,
+    "4.A.2.a.1": 8, "4.A.2.a.2": 8, "4.A.2.a.3": 8, "4.A.2.a.4": 8,
+    "4.A.2.b.1": 8, "4.A.2.b.2": 8, "4.A.2.b.3": 8, "4.A.2.b.4": 8, "4.A.2.b.5": 8, "4.A.2.b.6": 8,
+    "4.A.3.a.1": 8, "4.A.3.a.2": 8, "4.A.3.a.3": 8, "4.A.3.a.4": 8,
+    "4.A.3.b.1": 8, "4.A.3.b.4": 8, "4.A.3.b.6": 8,
+    "4.A.4.a.1": 8, "4.A.4.a.2": 8, "4.A.4.a.3": 8, "4.A.4.a.4": 8, "4.A.4.a.5": 8,
+    "4.A.4.a.6": 8, "4.A.4.a.7": 8, "4.A.4.a.8": 8,
+    "4.A.4.b.3": 8, "4.A.4.b.4": 8, "4.A.4.b.5": 8, "4.A.4.b.6": 8,
+    "4.A.4.c.1": 8, "4.A.4.c.2": 8, "4.A.4.c.3": 8
+  },
+  "n_selected": 296,
+  "n_strata": 37
+}
+```
+
+`shasum -a 256 out/sample.jsonl`:
+`355aa36e9e3669c246d9cee4b2f2ed4e16ba4e0e708a46b3a9030ae190e3467c`
+
+### realized_allocation / n_strata reading
+
+**Every one of the 37 strata came in at exactly the 8-per-stratum quota.**
+`n_selected` = 296 = 37 × 8 exactly, with **zero under-quota GWAs** — the
+uneven-population risk flagged after the Task 4 probe (thinnest stratum
+`4.A.3.a.4` at only 6 hits in 3/41 shards) did not materialize once the full
+corpus was read: the full-frame `mapped` count is 801,585 rows across 37
+GWAs (~21,665 rows/GWA on average), so even the thinnest strata cleared 8
+candidates comfortably. Spec §10's live risk is resolved for this draw: no
+backfilling or quota reduction was needed.
+
+### Frame stats
+
+Of 1,674,316 pass-1 frame rows: 872,716 (52.1%) had no matched task at all,
+15 had a primary task_id absent from the crosswalk (consistent with the
+Task 4 probe's ~0% unmappable rate at full-corpus scale), and 801,585
+(47.9%) mapped cleanly to a GWA and entered the sampling frame.
+
+### Performance and memory
+
+Contrary to the ~6-10 minute estimate (roughly 8s/shard cold), pass 1 across
+all 41 shards plus pass 2 completed in well under a minute end-to-end in
+this environment — almost certainly because the shards were still warm in
+the OS page cache from the Task 4 probe run and other recent reads in this
+session. `ps` is blocked by the sandbox here, so peak RSS was not measured
+directly, but the printed per-shard candidate counts climbed smoothly and
+monotonically with no stalls or swapping symptoms, consistent with the
+two-pass design holding (only `FRAME_COLUMNS` read in pass 1, `conversation`
+read in pass 2 only for the 296 selected shard/hash pairs).
+
+### Data-quality finding: conversation_hash is a content hash, not a row ID
+
+`out/sample.jsonl` contains 296 sample rows but only **294 distinct
+`conversation_hash` values** (and therefore only 294 distinct `sample_id`
+values, since `sample_id = sha256(conversation_hash:seed)[:16]`). One hash,
+`1f2041611b8beff6b7602ece1f622dba`, was drawn **three times** — once each
+from shards `train-00036`, `train-00037`, and `train-00038` — all three with
+byte-identical `conversation` content and the same `model`
+(`gpt-4.1-mini-2025-04-14`) and `gwa_id` (`4.A.4.a.5`), but three distinct
+`timestamp` values (2025-05-03, 2025-05-10, 2025-05-15). This means
+`conversation_hash` in this corpus is a hash of message content, not a
+unique per-submission identifier — identical conversations resubmitted at
+different times collide. This is a real property of the OEI corpus, not a
+sampler bug (`build_rows`/`draw` treat every frame row independently and
+correctly, and the three rows are legitimately independent frame candidates
+that happened to draw into the same stratum). It is flagged here because
+**Task 7's SQLite schema must not assume `sample_id` or `conversation_hash`
+is unique** — either the schema needs a synthetic primary key (e.g. a
+row/draw-order-based ID) or `(conversation_hash, shard)` as a composite key.
