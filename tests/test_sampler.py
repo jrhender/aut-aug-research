@@ -3,7 +3,13 @@ import json
 import pytest
 
 from h1.onet import Crosswalk
-from h1.sampler import build_rows, draw, project_conversation, write_sample
+from h1.sampler import (
+    build_rows,
+    dedupe_by_conversation_hash,
+    draw,
+    project_conversation,
+    write_sample,
+)
 
 SEED = 20260805
 
@@ -232,3 +238,34 @@ def test_write_sample_refuses_to_overwrite(tmp_path):
     out.write_text("existing\n")
     with pytest.raises(FileExistsError):
         write_sample(out, [], header={})
+
+
+def _hash_rows(hashes: list[str]) -> list[dict]:
+    return [{"conversation_hash": h, "val": i} for i, h in enumerate(hashes)]
+
+
+def test_dedupe_keeps_the_first_occurrence_and_preserves_order():
+    rows = _hash_rows(["a", "b", "a", "c", "b", "a"])
+    deduped, _ = dedupe_by_conversation_hash(rows)
+    assert [r["conversation_hash"] for r in deduped] == ["a", "b", "c"]
+    assert [r["val"] for r in deduped] == [0, 1, 3]
+
+
+def test_dedupe_reports_the_number_of_dropped_rows():
+    rows = _hash_rows(["a", "b", "a", "c", "b", "a"])
+    _, n_dropped = dedupe_by_conversation_hash(rows)
+    assert n_dropped == 3
+
+
+def test_dedupe_does_not_mutate_the_input_rows():
+    rows = _hash_rows(["a", "b", "a"])
+    original = [dict(r) for r in rows]
+    dedupe_by_conversation_hash(rows)
+    assert rows == original
+
+
+def test_dedupe_leaves_distinct_hashes_untouched():
+    rows = _hash_rows(["a", "b", "c"])
+    deduped, n_dropped = dedupe_by_conversation_hash(rows)
+    assert deduped == rows
+    assert n_dropped == 0

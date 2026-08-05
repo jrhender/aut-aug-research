@@ -116,6 +116,30 @@ def build_rows(records: list[dict], cw: Crosswalk, shard: str) -> tuple[list[dic
     return rows, dict(stats)
 
 
+def dedupe_by_conversation_hash(rows: list[dict]) -> tuple[list[dict], int]:
+    """Keep the first occurrence of each conversation_hash, in input order.
+
+    Duplicates span shards (the same conversation content can be resubmitted
+    at different times and land in different shards), so this must run once
+    over the full assembled frame, never per-shard or per-batch. A duplicate
+    left in the frame gives that conversation N times the selection
+    probability of a unique one within its stratum -- exactly the
+    frequency-weighting the design refuses when it bans backfill. Pure: does
+    not mutate its input.
+    """
+    seen: set = set()
+    deduped: list[dict] = []
+    n_dropped = 0
+    for row in rows:
+        h = row["conversation_hash"]
+        if h in seen:
+            n_dropped += 1
+            continue
+        seen.add(h)
+        deduped.append(row)
+    return deduped, n_dropped
+
+
 def write_sample(path: Path, rows: list[dict], header: dict) -> None:
     """Write the frozen sample file. Refuses to clobber an existing draw."""
     path = Path(path)
@@ -141,6 +165,18 @@ def _pass_one(shards: list[Path], cw: Crosswalk) -> tuple[list[dict], dict]:
             rows.extend(got)
             totals.update(stats)
         print(f"  pass 1: {i}/{len(shards)} shards, {len(rows)} candidates", flush=True)
+
+    # Dedupe once, over the fully assembled frame -- duplicates span shards
+    # (shards are walked in sorted() order, batches in file order, so "first
+    # occurrence" is deterministic), so per-shard dedupe would miss most of
+    # them.
+    rows, n_dropped = dedupe_by_conversation_hash(rows)
+    totals["duplicate_rows_dropped"] = n_dropped
+    print(
+        f"  pass 1: dropped {n_dropped} duplicate-conversation rows, "
+        f"{len(rows)} distinct candidates remain",
+        flush=True,
+    )
     return rows, dict(totals)
 
 

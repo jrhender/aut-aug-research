@@ -175,3 +175,95 @@ that happened to draw into the same stratum). It is flagged here because
 **Task 7's SQLite schema must not assume `sample_id` or `conversation_hash`
 is unique** — either the schema needs a synthetic primary key (e.g. a
 row/draw-order-based ID) or `(conversation_hash, shard)` as a composite key.
+
+## Fix round 1: the frame-wide duplication was much bigger, and the first draw was discarded
+
+After Task 6 landed, the coordinator measured the duplication across the
+**full** 801,585-row mapped frame (not just the 296 drawn rows): only
+**668,365 of those rows are distinct conversations** —
+**133,220 redundant rows dropped, 16.6% of the eligible frame** — and a
+single `conversation_hash` recurred far more than the 3x seen in the drawn
+sample (the coordinator's independent measurement found one hash appearing
+24,688 times). This is much larger than the single duplicate spotted in the
+296-row sample and confirms the earlier finding was the tip of a
+systematic issue, not a one-off collision.
+
+**Decision: deduplicate the frame and re-draw.** A conversation present N
+times in a stratum was getting N times the selection probability of a
+unique one — exactly the frequency-weighting `draw()` already refuses by
+banning backfill (spec §4.4). Deduplicating restores equal
+per-distinct-conversation selection probability within each stratum and
+removes the `sample_id` collision at its source instead of papering over it
+downstream in the rating database.
+
+**The original `out/sample.jsonl` (SHA-256
+`355aa36e9e3669c246d9cee4b2f2ed4e16ba4e0e708a46b3a9030ae190e3467c`) was never
+rated against and is discarded as the canonical draw.** It was not deleted
+— renamed to `out/sample-superseded-296.jsonl` as an audit trail — because
+it was drawn from a frame that gave duplicated conversations elevated
+selection probability, which the study's pre-registration must not be
+built on.
+
+### Implementation
+
+Added `dedupe_by_conversation_hash(rows) -> (deduped_rows, n_dropped)` to
+`src/h1/sampler.py`: a pure function that keeps the first occurrence of
+each `conversation_hash` in input order and does not mutate its input. It
+does **not** live inside `build_rows`, because duplicates span shards — a
+per-shard dedupe would only catch collisions within a single file and miss
+the vast majority. Instead it is called once in `_pass_one`, after every
+shard has been streamed and the full candidate frame assembled. Since
+shards are walked in `sorted()` order and batches within a shard in file
+order, "first occurrence" is deterministic and reproducible. The dropped
+count is surfaced as `frame_stats.duplicate_rows_dropped` in the sample
+file's header (alongside `total`/`no_matched_task`/`unmappable_task`/
+`mapped`) and printed in the pass-1 progress output — never hidden.
+
+### Re-drawn header (canonical `out/sample.jsonl`)
+
+Same command, same seed (`20260805`) and quota (`8`) as the original draw:
+
+```json
+{
+  "seed": 20260805,
+  "per_stratum": 8,
+  "sampler_version": "0.1.0",
+  "oei_dir": "/Users/john/.cache/huggingface/hub/datasets--umich-fatml--OpenEconIndex/snapshots/db3fd2079ad7c2706526e19aafda37701c5883ad",
+  "drawn_at": "2026-08-05T19:29:21.769277+00:00",
+  "frame_stats": {
+    "total": 1674316,
+    "no_matched_task": 872716,
+    "unmappable_task": 15,
+    "mapped": 801585,
+    "duplicate_rows_dropped": 133220
+  },
+  "realized_allocation": {
+    "4.A.1.a.1": 8, "4.A.1.a.2": 8, "4.A.1.b.1": 8, "4.A.1.b.2": 8, "4.A.1.b.3": 8,
+    "4.A.2.a.1": 8, "4.A.2.a.2": 8, "4.A.2.a.3": 8, "4.A.2.a.4": 8,
+    "4.A.2.b.1": 8, "4.A.2.b.2": 8, "4.A.2.b.3": 8, "4.A.2.b.4": 8, "4.A.2.b.5": 8, "4.A.2.b.6": 8,
+    "4.A.3.a.1": 8, "4.A.3.a.2": 8, "4.A.3.a.3": 8, "4.A.3.a.4": 8,
+    "4.A.3.b.1": 8, "4.A.3.b.4": 8, "4.A.3.b.6": 8,
+    "4.A.4.a.1": 8, "4.A.4.a.2": 8, "4.A.4.a.3": 8, "4.A.4.a.4": 8, "4.A.4.a.5": 8,
+    "4.A.4.a.6": 8, "4.A.4.a.7": 8, "4.A.4.a.8": 8,
+    "4.A.4.b.3": 8, "4.A.4.b.4": 8, "4.A.4.b.5": 8, "4.A.4.b.6": 8,
+    "4.A.4.c.1": 8, "4.A.4.c.2": 8, "4.A.4.c.3": 8
+  },
+  "n_selected": 296,
+  "n_strata": 37
+}
+```
+
+`shasum -a 256 out/sample.jsonl`:
+`bcf3e812d96cb2357b66d14b0498d4c2722870f07631543185ac6c5885823bc9`
+
+**Even after deduplication, every one of the 37 strata still came in at
+exactly 8** — `n_selected` = 296 = 37 × 8, zero under-quota strata. The
+frame's distinct-conversation population (668,365 rows across 37 GWAs,
+~18,000/GWA average) is still comfortably above the 8-per-stratum quota
+everywhere, so dedupe did not exhaust any stratum.
+
+**Verified programmatically** against the new file: `n_selected` (296)
+equals the count of distinct `conversation_hash` values (296) and equals
+the count of distinct `sample_id` values (296) — the collision found after
+Task 6 is gone. `draw_order` is dense (`sorted(draw_order) ==
+list(range(296))`).
