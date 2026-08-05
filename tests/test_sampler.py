@@ -4,6 +4,7 @@ import pytest
 
 from h1.onet import Crosswalk
 from h1.sampler import (
+    build_frame,
     build_rows,
     dedupe_by_conversation_hash,
     draw,
@@ -269,3 +270,47 @@ def test_dedupe_leaves_distinct_hashes_untouched():
     deduped, n_dropped = dedupe_by_conversation_hash(rows)
     assert deduped == rows
     assert n_dropped == 0
+
+
+def test_build_frame_dedupes_once_across_all_shards_not_per_shard():
+    # The bug this guards against: dedupe called per-shard (or per-batch)
+    # inside the accumulation loop instead of once over the fully-assembled
+    # frame. A per-shard dedupe cannot see this cross-shard duplicate at
+    # all, so it would report duplicate_rows_dropped == 0 and keep both
+    # rows -- silently reintroducing the frequency weighting the fix exists
+    # to remove. This test only passes if dedupe runs after every shard's
+    # records have been accumulated.
+    cw = _crosswalk()
+    shard1 = (
+        "s1.parquet",
+        [
+            {
+                "conversation_hash": "hdup", "turn": 1, "model": "m",
+                "timestamp": "2024-01-01", "toxic": False, "redacted": False,
+                "matched_tasks_filtered": [_task("101")],
+            },
+        ],
+    )
+    shard2 = (
+        "s2.parquet",
+        [
+            {
+                "conversation_hash": "hdup", "turn": 2, "model": "m",
+                "timestamp": "2024-01-02", "toxic": False, "redacted": False,
+                "matched_tasks_filtered": [_task("101")],
+            },
+            {
+                "conversation_hash": "hunique", "turn": 3, "model": "m",
+                "timestamp": "2024-01-03", "toxic": False, "redacted": False,
+                "matched_tasks_filtered": [_task("102")],
+            },
+        ],
+    )
+    rows, stats = build_frame([shard1, shard2], cw)
+
+    assert stats["duplicate_rows_dropped"] == 1
+    assert len(rows) == 2
+    by_hash = {r["conversation_hash"]: r for r in rows}
+    # First occurrence (shard1) wins, not shard2's later duplicate.
+    assert by_hash["hdup"]["shard"] == "s1.parquet"
+    assert by_hash["hdup"]["timestamp"] == "2024-01-01"

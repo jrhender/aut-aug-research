@@ -5,6 +5,7 @@ import hashlib
 import json
 import random
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -140,6 +141,31 @@ def dedupe_by_conversation_hash(rows: list[dict]) -> tuple[list[dict], int]:
     return deduped, n_dropped
 
 
+def build_frame(
+    shard_records: Iterable[tuple[str, list[dict]]], cw: Crosswalk
+) -> tuple[list[dict], dict]:
+    """Assemble the full candidate frame from (shard_name, records) batches.
+
+    This is the seam between I/O and logic: it accumulates rows across
+    EVERY item of shard_records -- which may be several batches per shard,
+    spanning all shards -- via build_rows, and only once that accumulation
+    is complete does it call dedupe_by_conversation_hash. Calling dedupe any
+    earlier (per shard or per batch) would only catch collisions within
+    that one slice and let the vast majority of cross-shard duplicates
+    through silently.
+    """
+    rows: list[dict] = []
+    totals: Counter = Counter()
+    for shard_name, records in shard_records:
+        got, stats = build_rows(records, cw, shard_name)
+        rows.extend(got)
+        totals.update(stats)
+
+    rows, n_dropped = dedupe_by_conversation_hash(rows)
+    totals["duplicate_rows_dropped"] = n_dropped
+    return rows, dict(totals)
+
+
 def write_sample(path: Path, rows: list[dict], header: dict) -> None:
     """Write the frozen sample file. Refuses to clobber an existing draw."""
     path = Path(path)
@@ -155,29 +181,29 @@ def write_sample(path: Path, rows: list[dict], header: dict) -> None:
 
 
 def _pass_one(shards: list[Path], cw: Crosswalk) -> tuple[list[dict], dict]:
-    """Stream cheap columns from every shard to build the candidate frame."""
-    rows: list[dict] = []
-    totals: Counter = Counter()
-    for i, shard in enumerate(shards, 1):
-        pf = pq.ParquetFile(shard)
-        for batch in pf.iter_batches(batch_size=8192, columns=FRAME_COLUMNS):
-            got, stats = build_rows(batch.to_pylist(), cw, shard.name)
-            rows.extend(got)
-            totals.update(stats)
-        print(f"  pass 1: {i}/{len(shards)} shards, {len(rows)} candidates", flush=True)
+    """Stream cheap columns from every shard and hand them to build_frame.
 
-    # Dedupe once, over the fully assembled frame -- duplicates span shards
-    # (shards are walked in sorted() order, batches in file order, so "first
-    # occurrence" is deterministic), so per-shard dedupe would miss most of
-    # them.
-    rows, n_dropped = dedupe_by_conversation_hash(rows)
-    totals["duplicate_rows_dropped"] = n_dropped
+    Pure I/O: opens shards in the given (sorted()) order, streams batches in
+    file order, and yields (shard_name, records) to build_frame, which owns
+    all frame-assembly and dedupe logic. Shard order and in-file batch order
+    are unchanged from before, so "first occurrence" during dedupe stays
+    deterministic and reproducible.
+    """
+
+    def _stream() -> Iterable[tuple[str, list[dict]]]:
+        for i, shard in enumerate(shards, 1):
+            pf = pq.ParquetFile(shard)
+            for batch in pf.iter_batches(batch_size=8192, columns=FRAME_COLUMNS):
+                yield shard.name, batch.to_pylist()
+            print(f"  pass 1: {i}/{len(shards)} shards streamed", flush=True)
+
+    rows, stats = build_frame(_stream(), cw)
     print(
-        f"  pass 1: dropped {n_dropped} duplicate-conversation rows, "
+        f"  pass 1: dropped {stats['duplicate_rows_dropped']} duplicate-conversation rows, "
         f"{len(rows)} distinct candidates remain",
         flush=True,
     )
-    return rows, dict(totals)
+    return rows, stats
 
 
 def _pass_two(oei_dir: Path, selected: list[dict]) -> None:
