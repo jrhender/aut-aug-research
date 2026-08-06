@@ -2,10 +2,19 @@ data/
 *.sqlite
 *.sqlite-journal
 .venv/
+.uv-cache/
 __pycache__/
 *.pyc
 .pytest_cache/
-out/
+# `out/*` rather than `out/`: git cannot re-include a file whose parent
+# directory is excluded, so a bare `!out/sample.jsonl` under `out/` would
+# silently do nothing. The two frozen draws are pre-registration artifacts —
+# `header.drawn_at` embeds wall-clock time, so a same-seed re-run reproduces
+# the records but NOT the published SHA-256. Losing the file loses the hash
+# forever, so it is tracked.
+out/*
+!out/sample.jsonl
+!out/sample-superseded-296.jsonl
 .superpowers/
 .claude/settings.local.json
 .claude/worktrees/
