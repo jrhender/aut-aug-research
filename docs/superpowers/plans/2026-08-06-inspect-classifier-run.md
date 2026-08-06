@@ -22,17 +22,27 @@ is present. Verified 2026-08-06:
 | `src/h1/labels.py`, `out/sample.jsonl`, `pyproject.toml` | present |
 | `shasum -a 256 out/sample.jsonl` | `bcf3e812d96cb2357b66d14b0498d4c2722870f07631543185ac6c5885823bc9` — matches the pinned draw |
 | Baseline suite | **99 passed**, warning-free |
+| `inspect-ai` | **0.3.252**, installed in the worktree `.venv` and in `pyproject.toml` |
 
 **Running the tests.** `uv run pytest` is the documented command, but `uv` cannot write its
-cache under some sandboxes. The repository virtualenv works directly and is what the
-baseline above was verified with:
+cache under some sandboxes; `UV_CACHE_DIR="$TMPDIR/uvcache"` works around it. The worktree
+virtualenv also works directly:
 
 ```bash
-/Users/john/code/jrhender/aut-aug-research/.venv/bin/python -m pytest -q
+.venv/bin/python -m pytest -q
 ```
 
-Use whichever works in your environment. If the baseline does not pass, stop and report
-rather than building on it.
+**Under a sandbox, Inspect needs `HOME` redirected.** `platformdirs` hardcodes
+`~/Library/Application Support` on macOS, and Inspect opens a trace log there at the start
+of every `eval()`. If that path is not writable the run dies with `PermissionError` before
+any model call. Outside a sandbox this does not arise.
+
+```bash
+mkdir -p "$TMPDIR/fakehome"
+HOME="$TMPDIR/fakehome" .venv/bin/python -m pytest -q
+```
+
+If the baseline does not pass, stop and report rather than building on it.
 
 ## Global Constraints
 
@@ -80,17 +90,15 @@ The prompt is the instrument. It goes first because every other component consum
 - Consumes: `h1.app.NONE_GUIDANCE`, `h1.app.RATING_INSTRUCTIONS`, `h1.app.PATTERN_DEFINITIONS`.
 - Produces: `load_prompt(path=PROMPT_PATH) -> str`, `prompt_version(path=PROMPT_PATH) -> str` (12 hex chars), `user_message(conversation: str, path=PROMPT_PATH) -> str`, `PROMPT_PATH: Path`.
 
-- [ ] **Step 1: Add the dependency and confirm the Inspect API is reachable**
+- [ ] **Step 1: Confirm the dependency is present**
 
-`inspect-ai` is not needed until Task 7, but if it cannot install, the plan is void. Find out now.
+Already done — `inspect-ai>=0.3.252` is in `pyproject.toml` and installed. Confirm:
 
 ```bash
-uv add inspect-ai
-uv run python -c "import inspect_ai; print(inspect_ai.__version__)"
-uv run inspect --help
+.venv/bin/python -c "import inspect_ai; print(inspect_ai.__version__)"
 ```
 
-Expected: a version string and Inspect's CLI help. Record the version — Task 7 pins its API against it.
+Expected: `0.3.252` or later.
 
 - [ ] **Step 2: Create the package directories**
 
@@ -1267,7 +1275,7 @@ git commit -m "feat: parse-failure report with turn-count and GWA breakdowns"
 
 ### Task 7: Inspect task
 
-**This is the only task whose API cannot be verified from the spec.** `inspect-ai` was installed in Task 1; before writing code, confirm the imports below exist in the installed version and adjust if they moved. The five modules built so far have no Inspect dependency, so an API change here costs one file, not the plan.
+**The API below is verified against `inspect_ai` 0.3.252**, by running it — imports, `Score` and `Sample` field names, `@scorer(metrics=[])`, a `mockllm` round trip, and the log accessors. Write it as given.
 
 **Files:**
 - Create: `src/h1/classifier/task.py`
@@ -1277,19 +1285,23 @@ git commit -m "feat: parse-failure report with turn-count and GWA breakdowns"
 - Consumes: `prompt.user_message`, `prompt.prompt_version`, `render.render_conversation`, `parse.parse_label`, `parse.parse_thinking`, `parse.PARSE_ERROR`, `dataset.load_draw`, `dataset.sample_metadata`, `dataset.DRAW_PATH`, `dataset.DRAW_SHA256`.
 - Produces: `collaboration_pattern(sample_path=DRAW_PATH, expected_sha256=DRAW_SHA256) -> Task`, `build_samples(records: list[dict]) -> list[Sample]`, `collaboration_pattern_scorer() -> Scorer`.
 
-- [ ] **Step 1: Verify the Inspect API surface**
+- [ ] **Step 1: Note the verified API facts**
 
-```bash
-uv run python -c "
-from inspect_ai import Task, task, eval
-from inspect_ai.dataset import MemoryDataset, Sample
-from inspect_ai.scorer import Score, Target, scorer, accuracy
-from inspect_ai.solver import TaskState, generate
-print('api ok')
-"
-```
+No action; these were confirmed by running them on 0.3.252, and three of them contradict what a reasonable guess would produce:
 
-Expected: `api ok`. If any import fails, find its current location with `uv run python -c "import inspect_ai; help(inspect_ai)"` or the installed package's docs, and adjust the code below. Do not proceed on a guess.
+| Fact | Value |
+| :-- | :-- |
+| `Score` fields | `value`, `answer`, `explanation`, `metadata`, `history` |
+| `Sample` fields | `input`, `choices`, `target`, `id`, `metadata`, `sandbox`, `files`, `setup`, `checkpoint` |
+| `@scorer(metrics=[])` | accepted; an empty metric list is legal |
+| `Score(value=...)` | accepts a plain string |
+| `log.samples[i].scores` | a **dict keyed by scorer name**, not a list |
+| `log.eval.model`, `log.eval.run_id` | present |
+| **`eval()` has no `temperature` parameter** | pass it through `**kwargs`; it lands at `log.plan.config.temperature` |
+| **`mockllm` `custom_outputs`** | `Iterable[ModelOutput]` or a callable returning one — **not strings** |
+| `eval()` default log dir | `./logs`; pass `log_dir` in tests to avoid littering the repo |
+
+A callable is the right shape for `custom_outputs` in a multi-sample test: an iterable is consumed and the second sample would fall back to mockllm's default output.
 
 - [ ] **Step 2: Write the failing tests**
 
@@ -1353,42 +1365,62 @@ def test_sample_metadata_carries_the_covariates():
     assert "conversation" not in metadata
 
 
-def test_eval_records_a_parsed_label(tmp_path):
-    """End to end through Inspect with a stubbed model. No network."""
+def _always(content: str):
+    """mockllm custom_outputs: a callable, so every sample gets this output.
+
+    An iterable would be consumed by the first sample and later ones would
+    silently fall back to mockllm's default string.
+    """
+    from inspect_ai.model import ModelOutput
+
+    def respond(*_args, **_kwargs):
+        return ModelOutput.from_content(model="mockllm/model", content=content)
+
+    return respond
+
+
+def _run(tmp_path, records, content):
     from inspect_ai import eval
 
-    path = _write_draw(tmp_path, [_RECORD])
-    logs = eval(
-        collaboration_pattern(sample_path=path, expected_sha256=None),
+    return eval(
+        collaboration_pattern(
+            sample_path=_write_draw(tmp_path, records), expected_sha256=None
+        ),
         model="mockllm/model",
-        model_args={
-            "custom_outputs": [
-                "<thinking>the user asks why</thinking><answer>Learning</answer>"
-            ]
-        },
+        model_args={"custom_outputs": _always(content)},
         display="none",
+        log_dir=str(tmp_path / "logs"),
+    )[0]
+
+
+def test_eval_records_a_parsed_label(tmp_path):
+    """End to end through Inspect with a stubbed model. No network."""
+    log = _run(
+        tmp_path,
+        [_RECORD],
+        "<thinking>the user asks why</thinking><answer>Learning</answer>",
     )
-    sample = logs[0].samples[0]
-    score = next(iter(sample.scores.values()))
+    score = next(iter(log.samples[0].scores.values()))
     assert score.value == "Learning"
     assert score.answer == "Learning"
     assert score.metadata["thinking"] == "the user asks why"
 
 
 def test_eval_records_a_parse_error_without_calling_it_none(tmp_path):
-    from inspect_ai import eval
-
-    path = _write_draw(tmp_path, [_RECORD])
-    logs = eval(
-        collaboration_pattern(sample_path=path, expected_sha256=None),
-        model="mockllm/model",
-        model_args={"custom_outputs": ["I think it is probably Learning, honestly."]},
-        display="none",
-    )
-    score = next(iter(logs[0].samples[0].scores.values()))
+    log = _run(tmp_path, [_RECORD], "I think it is probably Learning, honestly.")
+    score = next(iter(log.samples[0].scores.values()))
     assert score.value == PARSE_ERROR
     assert score.value != "None"
     assert score.metadata["raw_completion"]
+
+
+def test_every_sample_in_the_draw_is_classified(tmp_path):
+    records = [dict(_RECORD, sample_id=f"s{i}", draw_order=i) for i in range(3)]
+    log = _run(tmp_path, records, "<answer>Directive</answer>")
+    assert len(log.samples) == 3
+    assert {s.id for s in log.samples} == {"s0", "s1", "s2"}
+    for sample in log.samples:
+        assert next(iter(sample.scores.values())).value == "Directive"
 ```
 
 - [ ] **Step 3: Run the tests to verify they fail**
@@ -1467,10 +1499,10 @@ def collaboration_pattern(sample_path=DRAW_PATH, expected_sha256=DRAW_SHA256) ->
 
 - [ ] **Step 5: Run the tests to verify they pass**
 
-Run: `uv run pytest tests/classifier/test_task.py -v`
-Expected: PASS, 5 tests.
+Run: `HOME="$TMPDIR/fakehome" .venv/bin/python -m pytest tests/classifier/test_task.py -v`
+Expected: PASS, 6 tests.
 
-If `Score.value` rejects a string, or `@scorer(metrics=[])` rejects an empty metric list, adapt: a minimal custom metric that counts labels is acceptable, but **do not add `accuracy()`** — there is no target to be accurate against, and a scorer that appears to grade invites someone to read its number as the H1 result.
+**Do not add `accuracy()` or any grading metric to the scorer.** There is no target to be accurate against, and a scorer that appears to grade invites someone to read its number as the H1 result. `metrics=[]` is verified to work on 0.3.252.
 
 - [ ] **Step 6: Run the full suite**
 
@@ -1540,11 +1572,21 @@ def _write_draw(tmp_path, n=1):
     return path
 
 
+def _always(content: str):
+    from inspect_ai.model import ModelOutput
+
+    def respond(*_args, **_kwargs):
+        return ModelOutput.from_content(model="mockllm/model", content=content)
+
+    return respond
+
+
 def _argv(tmp_path, draw, **overrides):
     args = [
         "--sample", str(draw),
         "--out", str(tmp_path / "classifier_labels.jsonl"),
         "--model", "mockllm/model",
+        "--log-dir", str(tmp_path / "logs"),
         "--no-verify-hash",
     ]
     for key, value in overrides.items():
@@ -1552,38 +1594,49 @@ def _argv(tmp_path, draw, **overrides):
     return args
 
 
-def test_writes_labels_and_exits_zero(tmp_path, monkeypatch):
-    monkeypatch.setenv("H1_MOCK_COMPLETION", "<answer>Learning</answer>")
+def _run(tmp_path, content, **overrides):
+    """Drive main() with a stubbed model injected, not a CLI flag."""
     draw = _write_draw(tmp_path)
-    assert main(_argv(tmp_path, draw)) == 0
+    return main(
+        _argv(tmp_path, draw, **overrides),
+        model_args={"custom_outputs": _always(content)},
+    )
+
+
+def test_writes_labels_and_exits_zero(tmp_path):
+    assert _run(tmp_path, "<answer>Learning</answer>") == 0
     lines = (tmp_path / "classifier_labels.jsonl").read_text(encoding="utf-8").splitlines()
     header = json.loads(lines[0])
     record = json.loads(lines[1])
     assert header["record_type"] == "header"
     assert header["prompt_version"]
     assert header["renderer_version"]
+    assert header["draw_sha256"]
     assert record["label"] == "Learning"
     assert record["sample_id"] == "s0"
 
 
-def test_exits_non_zero_when_parse_failures_exceed_the_threshold(tmp_path, monkeypatch):
-    monkeypatch.setenv("H1_MOCK_COMPLETION", "no tags at all")
-    draw = _write_draw(tmp_path)
-    assert main(_argv(tmp_path, draw)) == 1
+def test_exits_non_zero_when_parse_failures_exceed_the_threshold(tmp_path):
+    assert _run(tmp_path, "no tags at all") == 1
 
 
-def test_a_high_threshold_tolerates_the_failures(tmp_path, monkeypatch):
-    monkeypatch.setenv("H1_MOCK_COMPLETION", "no tags at all")
-    draw = _write_draw(tmp_path)
-    assert main(_argv(tmp_path, draw, threshold=1.0)) == 0
+def test_the_label_file_is_still_written_when_the_run_is_rejected(tmp_path):
+    """Exit 1 means 'do not import this', not 'there is nothing to diagnose'."""
+    _run(tmp_path, "no tags at all")
+    lines = (tmp_path / "classifier_labels.jsonl").read_text(encoding="utf-8").splitlines()
+    record = json.loads(lines[1])
+    assert record["label"] == "parse_error"
+    assert record["raw_completion"] == "no tags at all"
 
 
-def test_refuses_to_overwrite(tmp_path, monkeypatch):
-    monkeypatch.setenv("H1_MOCK_COMPLETION", "<answer>Learning</answer>")
-    draw = _write_draw(tmp_path)
-    main(_argv(tmp_path, draw))
+def test_a_high_threshold_tolerates_the_failures(tmp_path):
+    assert _run(tmp_path, "no tags at all", threshold=1.0) == 0
+
+
+def test_refuses_to_overwrite(tmp_path):
+    _run(tmp_path, "<answer>Learning</answer>")
     with pytest.raises(FileExistsError):
-        main(_argv(tmp_path, draw))
+        _run(tmp_path, "<answer>Learning</answer>")
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -1604,7 +1657,6 @@ parse-failure rate gates the exit code.
 """
 
 import argparse
-import os
 import sys
 
 import inspect_ai
@@ -1628,6 +1680,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", required=True, help="Inspect model id")
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
+    parser.add_argument("--log-dir", default="logs", help="Inspect .eval log directory")
     parser.add_argument(
         "--no-verify-hash",
         action="store_true",
@@ -1636,21 +1689,20 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv=None) -> int:
+def main(argv=None, model_args=None) -> int:
+    """`model_args` is an injection seam for tests; there is no CLI flag for it."""
     args = _parser().parse_args(argv)
     expected = None if args.no_verify_hash else DRAW_SHA256
 
-    model_args = {}
-    mock = os.environ.get("H1_MOCK_COMPLETION")
-    if mock:
-        model_args["custom_outputs"] = [mock]
-
+    # eval() has no `temperature` parameter; it reaches GenerateConfig via **kwargs
+    # and is recorded at log.plan.config.temperature.
     logs = inspect_ai.eval(
         collaboration_pattern(sample_path=args.sample, expected_sha256=expected),
         model=args.model,
+        model_args=model_args or {},
         temperature=args.temperature,
-        model_args=model_args,
         display="none",
+        log_dir=args.log_dir,
     )
     log = logs[0]
 
@@ -1718,12 +1770,12 @@ h1-classify = "h1.classifier.cli:cli"
 
 - [ ] **Step 5: Run the tests to verify they pass**
 
-Run: `uv run pytest tests/classifier/test_cli.py -v`
-Expected: PASS, 4 tests.
+Run: `HOME="$TMPDIR/fakehome" .venv/bin/python -m pytest tests/classifier/test_cli.py -v`
+Expected: PASS, 5 tests.
 
 - [ ] **Step 6: Run the full suite**
 
-Run: `uv run pytest -q`
+Run: `HOME="$TMPDIR/fakehome" .venv/bin/python -m pytest -q`
 Expected: all green, no warnings.
 
 - [ ] **Step 7: Write the runbook**
@@ -1738,18 +1790,21 @@ Produces `classifier_labels.jsonl` for the reveal phase (harness spec §5.2).
 ## Smoke test first
 
 ```bash
-uv run h1-classify --sample out/sample.jsonl --out /tmp/smoke.jsonl \
-    --model mockllm/model --no-verify-hash
+h1-classify --sample out/sample.jsonl --out /tmp/smoke.jsonl \
+    --model mockllm/model --threshold 1.0
 ```
 
-Confirms wiring without spending tokens. Delete the output afterwards; the
-writer refuses to overwrite.
+Confirms wiring without spending tokens. `mockllm` returns a fixed string that
+does not parse, so every label comes back `parse_error` — `--threshold 1.0` is
+what stops that from exiting non-zero. A clean exit here means the draw
+loaded, the prompt filled, and the writer ran; it says nothing about label
+quality. Delete the output afterwards; the writer refuses to overwrite.
 
 ## The real run
 
 ```bash
 export ANTHROPIC_API_KEY=...
-uv run h1-classify \
+h1-classify \
     --sample out/sample.jsonl \
     --out out/classifier_labels.jsonl \
     --model anthropic/claude-sonnet-5
