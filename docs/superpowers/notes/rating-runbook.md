@@ -26,9 +26,10 @@ mapped frame), and a conversation present N times would otherwise get N
 times the selection probability of a unique one within its stratum. The
 header's `frame_stats.duplicate_rows_dropped` records how many rows were
 removed for this draw (133,220). A superseded pre-dedupe draw of the same
-size (296 rows, but with a `conversation_hash`/`sample_id` collision) is
-retained at `out/sample-superseded-296.jsonl` for audit; it was never rated
-against and is not the canonical draw. See
+size (296 rows, but only 294 distinct `conversation_hash`/`sample_id`
+values — one hash was drawn 3 times) is retained at
+`out/sample-superseded-296.jsonl` for audit; it was never rated against and
+is not the canonical draw. See
 `docs/superpowers/notes/2026-08-05-oei-format-findings.md` for the full
 history.
 
@@ -39,39 +40,52 @@ artifacts that must not be regenerated, moved, or edited.
 
 ## Load a batch
 
-    UV_CACHE_DIR=.uv-cache uv run python -c "
-    from h1.db import connect, load_sample
-    load_sample(connect('out/ratings.sqlite'), 'out/sample.jsonl', batch_size=100)
-    "
-
-`batch_size` is **pinned for the life of a database**: `load_sample` records
-it in `run_config` on first load, and a later call against the same database
-with a *different* `batch_size` raises `ValueError` rather than silently
-resizing the live batch. There is no in-place resize.
-
-To extend to a larger batch later, load the same `sample.jsonl` into a
-**new** database with the larger size:
+Rate all 296 samples as a single batch. Load the full frozen draw in one
+call:
 
     UV_CACHE_DIR=.uv-cache uv run python -c "
     from h1.db import connect, load_sample
-    load_sample(connect('out/ratings-200.sqlite'), 'out/sample.jsonl', batch_size=200)
+    load_sample(connect('out/ratings.sqlite'), 'out/sample.jsonl', batch_size=296)
     "
-
-This is safe because of the `draw_order` prefix property: samples are
-loaded in ascending `draw_order`, so the first 100 rows of the 200-row
-database are byte-for-byte the same samples (and get the same `sample_id`s)
-as the 100-row database. Existing judgments in the old database are
-unaffected — they live in a separate file — but raters resuming on the new
-database will see the same first 100 samples they already judged, plus 100
-new ones appended after.
 
 `load_sample` returns the parsed header dict and also writes
 `run_config.n_samples_loaded` — the number of rows *actually* written,
-which is `min(batch_size, len(samples in file))`. This differs from
-`batch_size` if you over-request (e.g. `batch_size=1000` against the
-296-row frozen draw loads all 296 and records `n_samples_loaded = 296`,
-not 1000). Check `n_samples_loaded` rather than assuming `batch_size` rows
-landed.
+which is `min(batch_size, len(samples in file))`. Against the 296-row
+frozen draw, `batch_size=296` and `n_samples_loaded=296` agree; check
+`n_samples_loaded` rather than assuming `batch_size` rows landed if you
+ever pass a different value.
+
+### Extending mid-study is not supported
+
+`batch_size` is **pinned for the life of a database**: `load_sample` records
+it in `run_config` on first load, and a later call against the same
+database with a *different* `batch_size` raises `ValueError` rather than
+resizing the live batch. There is no in-place resize path, and no working
+way to extend a rating session once it has begun:
+
+- **A new database starts with zero judgments.** Loading `sample.jsonl` into
+  a fresh database with a larger `batch_size` does get you more samples,
+  but that database's `assignments` and `judgments` tables are empty —
+  there is no judgment-migration path anywhere in the codebase. Every
+  sample previously rated, including the ones that would reappear at the
+  same `sample_id`, would have to be rated again from scratch.
+- **In-place extension doesn't assign the new samples either.**
+  `ensure_assignments` returns early once a rater already has assignment
+  rows for the phase, so loading more samples into the *same* database
+  would not surface them to a rater who has already started.
+
+Spec §4.4 describes an extension workflow (start at a smaller batch,
+extend to the full draw later "without invalidating earlier judgments")
+that is **not implemented** by this codebase — treat that section of the
+spec as aspirational, not as documentation of current behavior. Load the
+full 296 up front and have raters complete it in one session series.
+
+The `draw_order` prefix property is still real at the *sampling* level: any
+prefix of `draw_order` (e.g. the first 100 rows) is a roughly GWA-balanced
+sub-sample of the full 296, because `draw()` interleaves strata when
+assigning `draw_order`. That matters if someone needs to re-derive a
+smaller sample from the frozen artifact for some other purpose — it is not
+an operational mechanism for growing a rating session already in progress.
 
 ## Run a session
 
