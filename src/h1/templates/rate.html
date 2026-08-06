@@ -1,0 +1,64 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>H1 rating — {{ rater_id }}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main>
+  <section id="transcript">
+    <p class="meta">{{ n_turns }} turns</p>
+    {% for turn in turns %}
+      <article class="turn {{ turn.role }}">
+        <h4>{{ turn.role }}</h4>
+        {{ turn.html | safe }}
+      </article>
+    {% endfor %}
+  </section>
+
+  <aside id="decision">
+    <p class="progress">{{ judged }} / {{ total }}</p>
+    <form method="post" action="/rate/{{ rater_id }}/{{ sample_id }}">
+      <input type="hidden" name="sample_id" value="{{ sample_id }}">
+      <input type="hidden" name="started_at" value="{{ started_at }}">
+
+      <fieldset>
+        <legend>Collaboration pattern</legend>
+        {% for p in patterns %}
+          <label class="option">
+            <input type="radio" name="label" value="{{ p }}" required>
+            <strong>{{ p }}</strong>
+            <span>{{ pattern_definitions[p] }}</span>
+          </label>
+        {% endfor %}
+        <label class="option none">
+          <input type="radio" name="label" value="{{ none_label }}">
+          <strong>{{ none_label }}</strong>
+          <span>{{ none_guidance }}</span>
+        </label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Confidence</legend>
+        {% for c in confidences %}
+          <label><input type="radio" name="confidence" value="{{ c }}" required> {{ c }}</label>
+        {% endfor %}
+      </fieldset>
+
+      <label>Note (optional)<textarea name="note" rows="2"></textarea></label>
+      <button type="submit">Submit</button>
+    </form>
+
+    <details>
+      <summary>Cannot rate this one</summary>
+      <form method="post" action="/rate/{{ rater_id }}/{{ sample_id }}">
+        <input type="hidden" name="started_at" value="{{ started_at }}">
+        <input name="unratable_reason" placeholder="reason" required>
+        <button type="submit">Skip with reason</button>
+      </form>
+    </details>
+  </aside>
+</main>
+</body>
+</html>
