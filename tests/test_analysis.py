@@ -24,6 +24,11 @@ def test_kappa_rejects_mismatched_lengths():
         cohens_kappa(["A"], ["A", "B"])
 
 
+def test_kappa_rejects_empty_input():
+    with pytest.raises(ValueError):
+        cohens_kappa([], [])
+
+
 def _conn(tmp_path, n=4):
     conn = connect(tmp_path / "r.sqlite")
     load_sample(conn, _sample_file(tmp_path, n=n), batch_size=n)
