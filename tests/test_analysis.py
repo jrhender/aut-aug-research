@@ -15,13 +15,31 @@ def test_kappa_is_zero_for_chance_agreement():
     assert cohens_kappa(a, b) == pytest.approx(0.0)
 
 
+def test_kappa_discriminates_per_rater_marginals():
+    # Deliberately asymmetric marginals (a is 4A/1B, b is 2A/3B): every
+    # other kappa test here has identical marginals for both raters, so a
+    # pooled-distribution expected-agreement formula would coincidentally
+    # match them too. This input tells the two formulas apart — do not
+    # "simplify" it back to balanced marginals.
+    a = ["A", "A", "A", "A", "B"]
+    b = ["A", "A", "B", "B", "B"]
+    assert cohens_kappa(a, b) == pytest.approx(0.2857142857142857)
+
+
 def test_kappa_is_negative_for_systematic_disagreement():
-    assert cohens_kappa(["A", "B"], ["B", "A"]) < 0
+    assert cohens_kappa(["A", "B"], ["B", "A"]) == pytest.approx(-1.0)
 
 
 def test_kappa_rejects_mismatched_lengths():
     with pytest.raises(ValueError):
         cohens_kappa(["A"], ["A", "B"])
+
+
+def test_kappa_is_one_when_both_raters_use_a_single_identical_category():
+    # Without the `expected == 1.0` short-circuit this divides by zero
+    # (observed == expected == 1.0, so (observed - expected) / (1 -
+    # expected) is 0/0) — that is what this test guards against.
+    assert cohens_kappa(["A", "A"], ["A", "A"]) == pytest.approx(1.0)
 
 
 def test_kappa_rejects_empty_input():
