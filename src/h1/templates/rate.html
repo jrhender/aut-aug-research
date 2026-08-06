@@ -23,6 +23,12 @@
       <input type="hidden" name="sample_id" value="{{ sample_id }}">
       <input type="hidden" name="started_at" value="{{ started_at }}">
 
+      <section class="instructions">
+        {% for line in rating_instructions %}
+          <p>{{ line }}</p>
+        {% endfor %}
+      </section>
+
       <fieldset>
         <legend>Collaboration pattern</legend>
         {% for p in patterns %}

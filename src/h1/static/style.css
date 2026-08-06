@@ -15,6 +15,8 @@ main.centred { display: block; padding: 4rem; }
 #decision { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto;
             padding: 1.5rem; border-left: 1px solid #e5e7eb; background: #fafafa; }
 .progress { font-variant-numeric: tabular-nums; color: #6b7280; margin-top: 0; }
+.instructions { margin: 0 0 1rem; font-size: .82rem; color: #4b5563; }
+.instructions p { margin: 0 0 .45rem; }
 fieldset { border: 1px solid #e5e7eb; border-radius: 6px; margin: 0 0 1rem; padding: .75rem; }
 legend { font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; color: #6b7280; }
 .option { display: grid; grid-template-columns: auto 1fr; gap: .4rem .6rem; margin-bottom: .7rem; }

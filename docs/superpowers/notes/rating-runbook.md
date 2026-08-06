@@ -94,14 +94,98 @@ an operational mechanism for growing a rating session already in progress.
 Rater A opens http://localhost:8000/rate/alice, rater B /rate/bob. Use the
 same rater id every session; progress resumes automatically.
 
-## After both raters finish
+### Correcting a judgment
+
+The store is append-only **with revisions allowed** (spec §5.7): re-POSTing a
+sample writes a *second* row and `latest_judgments` returns the newer one, so
+analysis and both exports pick up the correction automatically and the
+original stays in `judgments` as an audit trail. Nothing is overwritten and
+nothing needs deleting.
+
+There is, however, no GET route that reaches an already-judged sample —
+`next_sample` filters them out, so after submitting, the rater is advanced and
+cannot navigate back in the browser. A misclick is corrected by re-submitting
+the sample directly.
+
+Find the sample id of the rater's most recent judgment:
 
     UV_CACHE_DIR=.uv-cache uv run python -c "
+    from h1.db import connect
+    conn = connect('out/ratings.sqlite')
+    print(conn.execute(
+        'SELECT sample_id FROM judgments WHERE rater_id = ?'
+        ' ORDER BY judgment_id DESC LIMIT 1', ('alice',)).fetchone()[0])
+    "
+
+Then re-submit it against the running server, substituting that sample id and
+the corrected label (`started_at` is required; any ISO timestamp is accepted,
+and the revision's duration is not meaningful anyway):
+
+    curl -X POST http://localhost:8000/rate/alice/SAMPLE_ID \
+      -d started_at=2026-08-05T00:00:00+00:00 \
+      -d label=Learning \
+      -d confidence=high \
+      -d note='revision: corrected misclick'
+
+Use the `note` field to say what was corrected — it is exported per row and is
+the only record of *why* a revision exists. To revise an "unratable" skip into
+a real label, or vice versa, post the appropriate fields: send
+`unratable_reason` alone to mark it unratable, or `label` plus `confidence`
+alone to give it a label.
+
+Verify the revision landed and that only the latest counts:
+
+    UV_CACHE_DIR=.uv-cache uv run python -c "
+    from h1.db import connect
+    from h1.export import latest_judgments
+    conn = connect('out/ratings.sqlite')
+    print([ (r['judgment_id'], r['label']) for r in latest_judgments(conn)
+            if r['rater_id'] == 'alice' and r['sample_id'] == 'SAMPLE_ID' ])
+    "
+
+Revising does not change the rater's progress count or re-open the sample in
+the browser; the rater simply carries on from wherever the server left them.
+
+## After both raters finish
+
+Three things to produce, all against `out/ratings.sqlite`. The two files are
+spec §6.1's named deliverables — the agreement report alone is not the study
+output.
+
+    UV_CACHE_DIR=.uv-cache uv run python -c "
+    import json
     from h1.analysis import agreement_report
     from h1.db import connect
-    import json
-    print(json.dumps(agreement_report(connect('out/ratings.sqlite'), 'alice', 'bob'), indent=2))
+    from h1.export import write_inspect_dataset, write_ratings_csv
+
+    conn = connect('out/ratings.sqlite')
+
+    # 1. agreement report (stdout and a file, so the numbers are archived)
+    report = agreement_report(conn, 'alice', 'bob')
+    print(json.dumps(report, indent=2))
+    open('out/agreement.json', 'w').write(json.dumps(report, indent=2) + '\n')
+
+    # 2. tidy CSV -- one row per latest judgment, both raters
+    write_ratings_csv(conn, 'out/ratings.csv')
+
+    # 3. Inspect dataset -- one file PER RATER; the writer takes a single
+    #    rater_id and emits only that rater's labelled samples.
+    write_inspect_dataset(conn, 'out/inspect_dataset_alice.jsonl', rater_id='alice')
+    write_inspect_dataset(conn, 'out/inspect_dataset_bob.jsonl', rater_id='bob')
     "
+
+Note that `out/` is now mostly gitignored (only the two frozen draws are
+tracked), so these outputs stay local unless deliberately added.
+
+Reading the report: `raw_agreement` and `cohens_kappa` are 6-way over every
+shared labelled sample, `None` included. `binary_agreement`,
+`within_bucket_disagreements` and `cross_bucket_disagreements` are computed
+over `n_binary` — the subset where *both* raters chose one of the five
+patterns — because spec §6.2 defines the automation/augmentation binary over
+the five patterns and requires `None` to be reported separately. `None` is
+reported as `none_none`, `none_vs_pattern` and the per-rater `none_rate`.
+Do not compare `binary_agreement` against `raw_agreement` as if they shared a
+denominator; they do not.
 
 ## Phase 2 (reveal) — not yet built
 

@@ -4,7 +4,12 @@ import pytest
 from fastapi.testclient import TestClient
 from markupsafe import escape
 
-from h1.app import NONE_GUIDANCE, PATTERN_DEFINITIONS, create_app
+from h1.app import (
+    NONE_GUIDANCE,
+    PATTERN_DEFINITIONS,
+    RATING_INSTRUCTIONS,
+    create_app,
+)
 from h1.db import connect, load_sample
 from h1.labels import PATTERNS
 
@@ -261,6 +266,29 @@ def test_raw_html_in_a_transcript_is_escaped_not_rendered(tmp_path):
     assert "x = 1" in body
 
 
+_PLAIN_MULTILINE = [
+    {
+        "role": "user",
+        "content": "func main() {\n\tx := 1\n\ty := 2\n}",
+    },
+]
+
+
+def test_single_newlines_survive_as_line_breaks():
+    # commonmark's default soft break collapses to a space in the browser, so
+    # 36% of the frozen draw (108/296 with a >=10-line plain-text block, worst
+    # case 405 lines of unfenced Go) reached the rater as one run-on
+    # paragraph. The rater is asked to judge how the human STRUCTURES their
+    # requests while the classifier sees the raw newline-preserved string, so
+    # this is instrument fidelity, not cosmetics.
+    from h1.app import _render_turns
+
+    html = _render_turns(json.dumps(_PLAIN_MULTILINE))[0]["html"]
+    assert html.count("<br") == 3
+    # ...and it is still a single paragraph of escaped text, not raw HTML.
+    assert "func main() {" in html
+
+
 def test_the_verbatim_instrument_text_reaches_the_screen(client):
     # PATTERN_DEFINITIONS is keyed by pattern name and Jinja renders a missing
     # key as empty, so drift against h1.labels.PATTERNS would silently blank
@@ -274,6 +302,27 @@ def test_the_verbatim_instrument_text_reaches_the_screen(client):
 
 def test_pattern_definitions_cannot_drift_from_the_label_vocabulary():
     assert set(PATTERN_DEFINITIONS) == set(PATTERNS)
+
+
+def test_the_classifier_instructions_reach_the_rater(client):
+    # These three sentences reach the classifier (Appendix A). The third is a
+    # decision procedure, not framing: without it, on a multi-pattern
+    # conversation the classifier applies "most frequently" while the rater
+    # applies an unstated intuition, and the disagreement is an artifact of
+    # the instrument rather than a finding (spec §5.3).
+    body = client.get("/rate/alice").text
+    for line in RATING_INSTRUCTIONS:
+        assert str(escape(line)) in body, f"instruction missing: {line!r}"
+
+
+def test_the_instruction_text_is_the_prompt_s_wording_warts_and_all(client):
+    # The published prompt says "most appears most frequently" and "the user's
+    # response". The spec preserves both deliberately. Repairing the grammar
+    # here would silently paraphrase the instrument the classifier is given,
+    # so this test exists to make such a "fix" fail loudly.
+    joined = " ".join(RATING_INSTRUCTIONS)
+    assert "most appears most frequently" in joined
+    assert "the user's response" in joined
 
 
 def test_submitting_a_sample_the_rater_was_never_assigned_is_rejected(client):

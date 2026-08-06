@@ -20,7 +20,10 @@ WHERE j.judgment_id IN (
 ORDER BY j.rater_id, s.draw_order
 """
 
+# judgment_id first: the store is append-only and revisions are the point, so
+# an exported row needs a stable key back into `judgments` to be auditable.
 _CSV_FIELDS = [
+    "judgment_id",
     "rater_id", "sample_id", "phase", "label", "bucket", "confidence",
     "adequacy", "note", "unratable_reason", "gwa_id", "gwa_name", "n_turns",
     "n_matched_tasks", "toxic", "redacted", "draw_order", "started_at",

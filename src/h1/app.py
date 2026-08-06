@@ -21,12 +21,41 @@ _HERE = Path(__file__).parent
 # `| safe`, so raw HTML is disabled here: a <style> block could restyle or hide
 # the decision panel, and a <script> could rewrite the radios or auto-submit,
 # corrupting judgments without the rater noticing.
-_md = MarkdownIt("commonmark", {"html": False})
+#
+# breaks=True renders a single newline as <br>. Without it commonmark emits a
+# soft break, browsers collapse it to a space, and 36% of the frozen draw
+# (108/296, worst case 405 lines of unfenced Go) reaches the rater as one
+# continuous paragraph. The rater is asked to judge how the human *structures*
+# their requests while the classifier sees the raw newline-preserved string, so
+# collapsing that structure is an instrument-fidelity defect, not cosmetics.
+_md = MarkdownIt("commonmark", {"html": False, "breaks": True})
 
 NONE_GUIDANCE = (
     "If you are unsure or there is not enough context to determine the most "
     "representative pattern, return 'None' as your answer. Use 'None' "
     "liberally---for only some conversations will this task be possible."
+)
+
+# Copied verbatim from Appendix A of the harness design spec (the AEI prompt
+# reproduced from Appendix F.3), line wrapping removed and nothing else
+# altered. The classifier receives these three sentences; before this they
+# reached the classifier and not the rater. The third is a *decision
+# procedure*, not framing: on a multi-pattern conversation the classifier
+# applies "most frequently" while a rater left without it applies an unstated
+# intuition, and the disagreement that follows is an artifact of the
+# instrument (spec §5.3).
+#
+# The oddities "most appears most frequently" and "the user's response" are in
+# the published prompt. The spec preserves them deliberately. DO NOT repair
+# them: the rater must read the same words the classifier does, and a
+# grammatical fix here is a silent paraphrase of the instrument.
+RATING_INSTRUCTIONS = (
+    "Focus on how the human structures their requests and engages with the "
+    "AI assistant.",
+    "Based on your analysis, identify which of the above is most "
+    "representative of the user's response.",
+    "If multiple patterns are present, select the one that is most appears "
+    "most frequently.",
 )
 
 PATTERN_DEFINITIONS = {
@@ -92,6 +121,7 @@ def create_app(db_path) -> FastAPI:
                 "pattern_definitions": PATTERN_DEFINITIONS,
                 "none_label": NONE,
                 "none_guidance": NONE_GUIDANCE,
+                "rating_instructions": RATING_INSTRUCTIONS,
                 "confidences": CONFIDENCES,
                 "judged": judged,
                 "total": total,

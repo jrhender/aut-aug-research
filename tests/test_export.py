@@ -53,6 +53,24 @@ def test_ratings_csv_carries_sample_covariates(tmp_path):
     assert rows[0]["bucket"] == "augmentation"
 
 
+def test_ratings_csv_carries_the_judgment_id(tmp_path):
+    # The store is append-only and revisions are its point, so an exported row
+    # needs a stable key back into `judgments` -- without it the CSV cannot be
+    # rejoined to the revision trail it was derived from.
+    conn = _conn(tmp_path)
+    _judge(conn, "alice", "s0", "Learning")
+    _judge(conn, "alice", "s0", "Validation")  # a revision
+    out = tmp_path / "ratings.csv"
+    write_ratings_csv(conn, out)
+    rows = list(csv.DictReader(out.open()))
+    assert len(rows) == 1
+    latest = conn.execute(
+        "SELECT max(judgment_id) FROM judgments WHERE rater_id = 'alice'"
+    ).fetchone()[0]
+    assert rows[0]["judgment_id"] == str(latest)
+    assert rows[0]["label"] == "Validation"
+
+
 def test_inspect_dataset_has_input_target_metadata(tmp_path):
     conn = _conn(tmp_path)
     _judge(conn, "alice", "s0", "Learning")

@@ -78,7 +78,78 @@ def test_report_separates_within_and_cross_bucket_disagreement(tmp_path):
     assert r["raw_agreement"] == pytest.approx(1 / 3)
     assert r["within_bucket_disagreements"] == 1
     assert r["cross_bucket_disagreements"] == 1
+    # No `None` here, so the five-pattern subset is the whole shared set.
+    assert r["n_binary"] == 3
     assert r["binary_agreement"] == pytest.approx(2 / 3)
+    assert r["none_none"] == 0
+    assert r["none_vs_pattern"] == 0
+
+
+def test_binary_measures_exclude_none_and_report_it_separately(tmp_path):
+    # Spec §6.2: the automation/augmentation binary is defined over the five
+    # patterns and `None` is "reported separately". Folding `None` in as a
+    # third bucket inflates binary_agreement (a None-None pair would count as
+    # agreement on the binary) and pollutes cross_bucket_disagreements with
+    # None-calibration divergence rather than the automation-vs-augmentation
+    # failure the number is supposed to measure.
+    #
+    # s0: both None            -> none_none, in NEITHER binary numerator nor n
+    # s1: None vs a pattern    -> none_vs_pattern, excluded from the binary
+    # s2: cross-bucket         -> the only genuine binary disagreement
+    # s3: same bucket, differing label -> within-bucket, binary agreement
+    conn = _conn(tmp_path, n=4)
+    _judge(conn, "alice", "s0", "None")
+    _judge(conn, "bob", "s0", "None")
+    _judge(conn, "alice", "s1", "None")
+    _judge(conn, "bob", "s1", "Directive")
+    _judge(conn, "alice", "s2", "Learning")
+    _judge(conn, "bob", "s2", "Directive")
+    _judge(conn, "alice", "s3", "Learning")
+    _judge(conn, "bob", "s3", "Validation")
+
+    r = agreement_report(conn, "alice", "bob")
+    # 6-way measures still span every shared item, `None` included.
+    assert r["n"] == 4
+    assert r["raw_agreement"] == pytest.approx(1 / 4)
+
+    assert r["n_binary"] == 2  # s2 and s3 only
+    assert r["binary_agreement"] == pytest.approx(1 / 2)
+    assert r["cross_bucket_disagreements"] == 1  # s2, not s1
+    assert r["within_bucket_disagreements"] == 1  # s3
+    assert r["none_none"] == 1
+    assert r["none_vs_pattern"] == 1
+
+
+def test_none_none_is_not_binary_agreement(tmp_path):
+    # The pre-fix behaviour: bucket("None") == "none", so this scored
+    # binary_agreement == 1.0 on a set containing no pattern at all.
+    conn = _conn(tmp_path, n=2)
+    _judge(conn, "alice", "s0", "None")
+    _judge(conn, "bob", "s0", "None")
+    _judge(conn, "alice", "s1", "Learning")
+    _judge(conn, "bob", "s1", "Directive")
+
+    r = agreement_report(conn, "alice", "bob")
+    assert r["raw_agreement"] == pytest.approx(1 / 2)  # 6-way: s0 agrees
+    assert r["n_binary"] == 1
+    assert r["binary_agreement"] == pytest.approx(0.0)
+    assert r["none_none"] == 1
+
+
+def test_binary_agreement_is_none_when_no_item_has_a_pattern_from_both(tmp_path):
+    # 0.0 would read as total disagreement; there is simply nothing to measure.
+    conn = _conn(tmp_path, n=2)
+    _judge(conn, "alice", "s0", "None")
+    _judge(conn, "bob", "s0", "Learning")
+    _judge(conn, "alice", "s1", "None")
+    _judge(conn, "bob", "s1", "None")
+
+    r = agreement_report(conn, "alice", "bob")
+    assert r["n"] == 2
+    assert r["n_binary"] == 0
+    assert r["binary_agreement"] is None
+    assert r["none_none"] == 1
+    assert r["none_vs_pattern"] == 1
 
 
 def test_report_measures_none_rate_per_rater(tmp_path):
