@@ -12,25 +12,27 @@
 
 ---
 
-## Prerequisite: branch reconciliation
+## Baseline
 
-**This branch does not contain the `h1` package.** `worktree-inspect-mode-classifier` branched from `main`, which holds only the two design specs. The harness — `src/h1/labels.py`, `src/h1/app.py`, `out/sample.jsonl`, `pyproject.toml` — lives on `h1-rating-harness`.
+`h1-rating-harness` has landed on `main` and this branch is rebased onto it, so the harness
+is present. Verified 2026-08-06:
 
-Every task below imports from `h1`. None of them can run until the two branches are joined.
+| Check | Result |
+| :-- | :-- |
+| `src/h1/labels.py`, `out/sample.jsonl`, `pyproject.toml` | present |
+| `shasum -a 256 out/sample.jsonl` | `bcf3e812d96cb2357b66d14b0498d4c2722870f07631543185ac6c5885823bc9` — matches the pinned draw |
+| Baseline suite | **99 passed**, warning-free |
+
+**Running the tests.** `uv run pytest` is the documented command, but `uv` cannot write its
+cache under some sandboxes. The repository virtualenv works directly and is what the
+baseline above was verified with:
 
 ```bash
-git merge h1-rating-harness
+/Users/john/code/jrhender/aut-aug-research/.venv/bin/python -m pytest -q
 ```
 
-This branch adds only documentation, so the merge is clean. Verify before starting Task 1:
-
-```bash
-ls src/h1/labels.py out/sample.jsonl pyproject.toml
-sha256sum out/sample.jsonl   # bcf3e812d96cb2357b66d14b0498d4c2722870f07631543185ac6c5885823bc9
-uv run pytest -q             # 99 tests, warning-free
-```
-
-If the baseline suite does not pass, stop and report rather than building on it.
+Use whichever works in your environment. If the baseline does not pass, stop and report
+rather than building on it.
 
 ## Global Constraints
 
@@ -1806,7 +1808,7 @@ git commit -m "feat: h1-classify CLI and runbook"
 Not this plan's work, but the reveal phase is blocked on them and should not rediscover them:
 
 - **The importer** that loads `classifier_labels.jsonl` into `ratings.sqlite`, honouring the four rules in the runbook.
-- **`agreement_report` filters on a non-null `label`**, so it returns nothing for a reveal-phase call, which records `adequacy` and no label (`h1-implementation-decisions.md`, known limitation 2).
+- **`agreement_report` filters on a non-null `label`**, so it returns nothing for a reveal-phase call, which records `adequacy` and no label (`h1-implementation-decisions.md`, known limitation 2). Fix it when phase 2 is built, not on discovering it — the failure is silent, and the natural moment to notice is after a rating sitting has already been spent.
 - **No test exercises the `phase` dimension** anywhere in the harness.
 - **H1 spec §1.3 and §5.3 are stale.** They call the six-label set a divergence from the paper's five-label prompt requiring pre-registration disclosure. `None` is in the paper's prompt. The implementation already follows the corrected reading; only the spec text lags.
 

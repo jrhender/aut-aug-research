@@ -478,6 +478,21 @@ Mirroring §8 of the H1 spec — fail loudly, never drop silently.
   AEI's own results that no amount of prompt fidelity addresses.
 - **The reveal phase has no test coverage of the `phase` dimension** (section 8.5). This
   component's output is its input, so a defect there surfaces as a classifier problem first.
+- **§4.4's incremental-batch workflow does not exist.** The H1 spec claims rating can start
+  at 100 and extend to the full draw "without invalidating earlier judgments". There is no
+  working path: `batch_size` is pinned for the life of a database, and `ensure_assignments`
+  short-circuits for a rater who already has assignments, so newly loaded samples are never
+  shown. The `draw_order` nesting property remains real at the *sampling* level.
+  **Mitigated** by rating all 296 in one batch, which is also why this component classifies
+  the full draw rather than a prefix (section 5.1). Recorded in
+  `h1-implementation-decisions.md`, known limitation 1, and belongs in the writeup's
+  limitations section.
+- **`agreement_report` would return nothing for a reveal-phase call.** It filters on a
+  non-null `label`, and phase 2 records `adequacy` with no label. Nothing fails; the report
+  is simply empty. **Fix this when phase 2 is built rather than discovering it then** — the
+  failure is silent, and the natural time to notice is after a rating sitting has already
+  been spent. Recorded in `h1-implementation-decisions.md`, known limitation 2, and repeated
+  in section 8.5 because it blocks this component's only consumer.
 - **Cost and runtime are unestimated.** 296 conversations with a `<thinking>` block each,
   against a frontier model, on a corpus whose turn counts run to 294. Inspect parallelizes,
   but a context-window overflow on the long tail would land as `parse_error` and be
