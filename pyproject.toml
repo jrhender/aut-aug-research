@@ -26,3 +26,8 @@ packages = ["src/h1"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+filterwarnings = [
+    # starlette.testclient nags to install httpx2; nothing here to fix until
+    # starlette's own TestClient moves. Scoped to that one deprecation.
+    "ignore:Using .httpx. with .starlette.testclient. is deprecated:starlette.exceptions.StarletteDeprecationWarning",
+]

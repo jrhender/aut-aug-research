@@ -2,26 +2,39 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
+from markupsafe import escape
 
-from h1.app import create_app
+from h1.app import NONE_GUIDANCE, PATTERN_DEFINITIONS, create_app
 from h1.db import connect, load_sample
+from h1.labels import PATTERNS
+
+# Distinct per sample -- if `show` ever leaked a DIFFERENT sample's classifier
+# label onto the page, this is what would let a test tell the difference
+# (all three fixture samples previously shared "Feedback Loop", so that leak
+# was invisible to the old assertions).
+_CLASSIFIER_LABELS = {"s0": "Feedback Loop", "s1": "Directive", "s2": "Learning"}
 
 
-def _sample_file(tmp_path, n=3):
+def _sample_file(tmp_path, n=3, contents=None):
     path = tmp_path / "sample.jsonl"
     lines = [json.dumps({"record_type": "header", "seed": 1})]
     for i in range(n):
+        conversation = (
+            contents[i]
+            if contents is not None
+            else [
+                {"role": "user", "content": f"please write **bold** code {i}"},
+                {"role": "assistant", "content": "```python\nx = 1\n```"},
+            ]
+        )
         lines.append(
             json.dumps(
                 {
                     "record_type": "sample",
                     "sample_id": f"s{i}",
                     "conversation_hash": f"h{i}",
-                    "conversation": [
-                        {"role": "user", "content": f"please write **bold** code {i}"},
-                        {"role": "assistant", "content": "```python\nx = 1\n```"},
-                    ],
-                    "n_turns": 2,
+                    "conversation": conversation,
+                    "n_turns": len(conversation),
                     "primary_task_id": "101",
                     "primary_task_statement": "Debug software.",
                     "gwa_id": "4.A.3.b.1",
@@ -39,26 +52,24 @@ def _sample_file(tmp_path, n=3):
     return path
 
 
-@pytest.fixture
-def client(tmp_path):
+def _make_client(tmp_path, contents=None):
     db = tmp_path / "r.sqlite"
     conn = connect(db)
-    load_sample(conn, _sample_file(tmp_path), batch_size=3)
-    conn.execute(
-        "INSERT INTO classifier_labels (sample_id, label, model_id, prompt_version, run_id)"
-        " VALUES ('s0', 'Feedback Loop', 'claude-opus-5', 'aei-f3', 'run1')"
-    )
-    conn.execute(
-        "INSERT INTO classifier_labels (sample_id, label, model_id, prompt_version, run_id)"
-        " VALUES ('s1', 'Feedback Loop', 'claude-opus-5', 'aei-f3', 'run1')"
-    )
-    conn.execute(
-        "INSERT INTO classifier_labels (sample_id, label, model_id, prompt_version, run_id)"
-        " VALUES ('s2', 'Feedback Loop', 'claude-opus-5', 'aei-f3', 'run1')"
-    )
+    load_sample(conn, _sample_file(tmp_path, contents=contents), batch_size=3)
+    for sample_id, label in _CLASSIFIER_LABELS.items():
+        conn.execute(
+            "INSERT INTO classifier_labels (sample_id, label, model_id, prompt_version, run_id)"
+            " VALUES (?, ?, 'claude-opus-5', 'aei-f3', 'run1')",
+            (sample_id, label),
+        )
     conn.commit()
     conn.close()
     return TestClient(create_app(db))
+
+
+@pytest.fixture
+def client(tmp_path):
+    return _make_client(tmp_path)
 
 
 def test_blind_screen_offers_all_six_answers(client):
@@ -68,15 +79,36 @@ def test_blind_screen_offers_all_six_answers(client):
 
 
 def test_blind_screen_never_leaks_the_classifier_label(client):
-    # Every sample's classifier label is "Feedback Loop", so a leak would show
-    # up as extra occurrences beyond the two the radio option contributes
-    # (the value attribute and the visible <strong> text).
-    body = client.get("/rate/alice").text
-    assert body.count("Feedback Loop") == 2
+    r = client.get("/rate/alice")
+    body = r.text
+    shown = body.split('name="sample_id" value="')[1].split('"')[0]
+
+    # Each classifier label is also one of the six permitted answers, so it
+    # legitimately appears exactly twice in the decision panel: once as the
+    # radio `value` attribute and once as the visible <strong> text. Any leak
+    # -- the shown sample's label or another sample's -- would be a third.
+    for sample_id, label in _CLASSIFIER_LABELS.items():
+        assert body.count(label) == 2, f"{sample_id} label {label!r} appears elsewhere"
+
+    # Stronger: outside the decision panel (which is the only place the answer
+    # vocabulary belongs), no classifier label may appear at all. This is what
+    # catches a leak into the transcript, the title, or the progress line.
+    outside_panel = body.split('<aside id="decision">')[0]
+    for label in _CLASSIFIER_LABELS.values():
+        assert label not in outside_panel
+
     assert "claude-opus-5" not in body
     assert "aei-f3" not in body
     assert "run1" not in body
     assert "classifier" not in body.lower()
+
+    # Headers are part of the response too, and a cookie would let state ride
+    # along between samples.
+    headers = " ".join(f"{k}: {v}" for k, v in r.headers.items())
+    assert "set-cookie" not in headers.lower()
+    for probe in (*_CLASSIFIER_LABELS.values(), "claude-opus-5", "aei-f3", "run1", "classifier"):
+        assert probe.lower() not in headers.lower()
+    assert shown in _CLASSIFIER_LABELS
 
 
 def test_blind_screen_renders_the_transcript(client):
@@ -136,6 +168,7 @@ def test_alices_judgments_do_not_advance_or_leak_to_bob(client):
 
 
 def test_rejects_an_invalid_label(client):
+    client.get("/rate/alice")  # creates alice's assignments
     r = client.post(
         "/rate/alice/s0",
         data={"label": "Directive ", "confidence": "high", "note": "", "started_at": "t0"},
@@ -144,6 +177,7 @@ def test_rejects_an_invalid_label(client):
 
 
 def test_rejects_an_invalid_confidence(client):
+    client.get("/rate/alice")  # creates alice's assignments
     r = client.post(
         "/rate/alice/s0",
         data={"label": "Directive", "confidence": "certain", "note": "", "started_at": "t0"},
@@ -152,6 +186,7 @@ def test_rejects_an_invalid_confidence(client):
 
 
 def test_cannot_rate_records_a_reason_and_no_label(client):
+    client.get("/rate/alice")  # creates alice's assignments
     client.post(
         "/rate/alice/s0",
         data={"unratable_reason": "corrupted transcript", "started_at": "t0"},
@@ -164,6 +199,7 @@ def test_cannot_rate_records_a_reason_and_no_label(client):
 
 
 def test_revisions_append_rather_than_overwrite(client):
+    client.get("/rate/alice")  # creates alice's assignments
     for label in ("Learning", "Validation"):
         client.post(
             "/rate/alice/s0",
@@ -178,6 +214,7 @@ def test_revisions_append_rather_than_overwrite(client):
 
 
 def test_done_screen_when_everything_is_judged(client):
+    client.get("/rate/alice")  # creates alice's assignments
     for sid in ("s0", "s1", "s2"):
         client.post(
             f"/rate/alice/{sid}",
@@ -185,3 +222,104 @@ def test_done_screen_when_everything_is_judged(client):
             follow_redirects=False,
         )
     assert "complete" in client.get("/rate/alice").text.lower()
+
+
+_HOSTILE = [
+    {"role": "user", "content": "here is my page: <script>alert(1)</script> and **bold**"},
+    {
+        "role": "assistant",
+        "content": (
+            "<style>body{display:none}</style>\n\n"
+            "<img src=x onerror=alert(1)>\n\n"
+            "```python\nx = 1\n```"
+        ),
+    },
+]
+
+
+def test_raw_html_in_a_transcript_is_escaped_not_rendered(tmp_path):
+    # Transcripts are arbitrary public user text rendered with `| safe`. A
+    # <style> block could hide or restyle the decision panel and a <script>
+    # could rewrite the radios or auto-submit, corrupting a judgment without
+    # the rater seeing anything wrong -- and phase 2 renders the classifier's
+    # own label into this same DOM, so blinding must not depend on transcripts
+    # being well behaved.
+    client = _make_client(tmp_path, contents=[_HOSTILE] * 3)
+    body = client.get("/rate/alice").text
+
+    for raw in ("<script>", "</script>", "<style>", "</style>", "<img src=x onerror=alert(1)>"):
+        assert raw not in body, f"raw {raw!r} reached the page"
+    for escaped in (
+        "&lt;script&gt;alert(1)&lt;/script&gt;",
+        "&lt;style&gt;body{display:none}&lt;/style&gt;",
+        "&lt;img src=x onerror=alert(1)&gt;",
+    ):
+        assert escaped in body, f"expected {escaped!r} in the page"
+
+    # ...while markdown and fenced code still render.
+    assert "<strong>bold</strong>" in body
+    assert "x = 1" in body
+
+
+def test_the_verbatim_instrument_text_reaches_the_screen(client):
+    # PATTERN_DEFINITIONS is keyed by pattern name and Jinja renders a missing
+    # key as empty, so drift against h1.labels.PATTERNS would silently blank
+    # every definition on the study's most confound-sensitive screen while
+    # every other test still passed.
+    body = client.get("/rate/alice").text
+    assert str(escape(NONE_GUIDANCE)) in body
+    for p in PATTERNS:
+        assert str(escape(PATTERN_DEFINITIONS[p])) in body, f"definition missing for {p!r}"
+
+
+def test_pattern_definitions_cannot_drift_from_the_label_vocabulary():
+    assert set(PATTERN_DEFINITIONS) == set(PATTERNS)
+
+
+def test_submitting_a_sample_the_rater_was_never_assigned_is_rejected(client):
+    client.get("/rate/alice")  # creates alice's assignments
+    r = client.post(
+        "/rate/alice/DOES-NOT-EXIST",
+        data={"label": "Learning", "confidence": "high", "note": "", "started_at": "t0"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 404
+    conn = connect(client.app.state.db_path)
+    assert conn.execute("SELECT count(*) FROM judgments").fetchone()[0] == 0
+
+
+def test_a_rater_cannot_submit_another_raters_sample(client):
+    # bob has no assignments at all until he loads the screen.
+    client.get("/rate/alice")
+    r = client.post(
+        "/rate/bob/s0",
+        data={"label": "Learning", "confidence": "high", "note": "", "started_at": "t0"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 404
+
+
+def test_a_whitespace_only_unratable_reason_is_rejected(client):
+    # Otherwise it writes a judgment with label=NULL and reason "   ", which
+    # counts toward progress but carries no information either way.
+    client.get("/rate/alice")
+    r = client.post(
+        "/rate/alice/s0",
+        data={"unratable_reason": "   ", "started_at": "t0"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 422
+    conn = connect(client.app.state.db_path)
+    assert conn.execute("SELECT count(*) FROM judgments").fetchone()[0] == 0
+
+
+def test_an_unratable_reason_is_stored_stripped(client):
+    client.get("/rate/alice")
+    client.post(
+        "/rate/alice/s0",
+        data={"unratable_reason": "  corrupted transcript  ", "started_at": "t0"},
+        follow_redirects=False,
+    )
+    conn = connect(client.app.state.db_path)
+    row = conn.execute("SELECT * FROM judgments WHERE sample_id='s0'").fetchone()
+    assert row["unratable_reason"] == "corrupted transcript"

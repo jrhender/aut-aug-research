@@ -16,7 +16,12 @@ from h1.db import connect, ensure_assignments, next_sample, progress
 from h1.labels import CONFIDENCES, LABELS, NONE, PATTERNS
 
 _HERE = Path(__file__).parent
-_md = MarkdownIt("commonmark")  # escapes raw HTML by default
+# The "commonmark" preset sets html=True, which passes raw HTML through
+# verbatim. Transcripts are arbitrary public user text and are rendered with
+# `| safe`, so raw HTML is disabled here: a <style> block could restyle or hide
+# the decision panel, and a <script> could rewrite the radios or auto-submit,
+# corrupting judgments without the rater noticing.
+_md = MarkdownIt("commonmark", {"html": False})
 
 NONE_GUIDANCE = (
     "If you are unsure or there is not enough context to determine the most "
@@ -37,6 +42,15 @@ PATTERN_DEFINITIONS = {
     "Learning": "Human seeks understanding and explanation rather than direct task completion",
     "Validation": "Human uses AI to check or validate their own work",
 }
+
+# rate.html looks definitions up by pattern name, and Jinja renders a missing
+# key as empty: drift between these two would silently blank every definition
+# on the rating screen. Fail at import instead.
+if set(PATTERN_DEFINITIONS) != set(PATTERNS):
+    raise RuntimeError(
+        "PATTERN_DEFINITIONS must cover h1.labels.PATTERNS exactly; got "
+        f"{sorted(PATTERN_DEFINITIONS)} vs {sorted(PATTERNS)}"
+    )
 
 
 def _render_turns(conversation_json: str) -> list[dict]:
@@ -95,7 +109,22 @@ def create_app(db_path) -> FastAPI:
         note: str = Form(""),
         unratable_reason: str | None = Form(None),
     ):
+        conn = connect(app.state.db_path)
+        # judgments.sample_id has no foreign key and progress() counts
+        # judgments without joining assignments, so an unassigned sample_id
+        # would write an orphan row and inflate the rater's progress.
+        assigned = conn.execute(
+            "SELECT 1 FROM assignments"
+            " WHERE rater_id = ? AND sample_id = ? AND phase = 'blind'",
+            (rater_id, sample_id),
+        ).fetchone()
+        if assigned is None:
+            raise HTTPException(404, f"not assigned to {rater_id!r}: {sample_id!r}")
+
+        if unratable_reason is not None and not unratable_reason.strip():
+            raise HTTPException(422, "unratable_reason must not be blank")
         if unratable_reason:
+            unratable_reason = unratable_reason.strip()
             label, confidence = None, None
         else:
             if label not in LABELS:
@@ -103,7 +132,6 @@ def create_app(db_path) -> FastAPI:
             if confidence not in CONFIDENCES:
                 raise HTTPException(422, f"not a permitted confidence: {confidence!r}")
 
-        conn = connect(app.state.db_path)
         conn.execute(
             "INSERT INTO judgments (rater_id, sample_id, phase, label, confidence,"
             " note, unratable_reason, started_at, submitted_at, harness_version)"
