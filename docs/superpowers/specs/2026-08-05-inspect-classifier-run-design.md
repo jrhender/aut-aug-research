@@ -2,6 +2,7 @@
 
 **Date:** 2026-08-05
 **Revised:** 2026-08-06, against the implemented harness on `h1-rating-harness`
+**Revised:** 2026-08-06, for multiple judge models (section 8.3, section 6.3)
 **Status:** Approved, ready for implementation planning
 **Scope:** The AEI collaboration-pattern classifier run, built on UK AISI Inspect.
 
@@ -96,9 +97,10 @@ context, so the rater/classifier information symmetry is preserved.
 - The importer that loads this output into `ratings.sqlite`, and the reveal-phase UI.
   Section 8 specifies what they need from this component; building them is separate work.
 - H2 comparison against AEI per-task aggregates.
-- Multi-model or multi-prompt comparison runs. The task is parameterized over model and
-  prompt so these are possible later, but no comparison run is specified here, and section
-  8.3 records why only one can back a reveal sitting.
+- **The judge-versus-judge analysis itself.** Multiple judge models are now a supported and
+  designed-for case — section 8.3 gives the storage model and section 6.3 the file layout —
+  but no comparison run is specified here, no model list is chosen, and the analysis code
+  that consumes several runs belongs to the H1 spec's export component.
 
 ## 3. Architecture
 
@@ -274,19 +276,24 @@ different downstream treatment.
 
 ### 6.1 Record schema
 
-`classifier_labels.jsonl`, one object per sample. The first five fields are exactly the
-columns of the existing `classifier_labels` table; the remainder are additive and ignored by
-the importer.
+One object per sample. `sample_id`, `run_id` and `label` are the columns of the
+`classifier_labels` table (section 8.3); `model_id` and `prompt_version` are carried
+redundantly on every record and belong to the `classifier_runs` row; the remainder are
+additive and ignored by the importer.
 
-| field | table column? | description |
+| field | in the database as | description |
 | :-- | :-- | :-- |
-| `sample_id` | yes (PK) | joins to the harness `samples` table |
-| `label` | yes (NOT NULL) | one of the six AEI label strings, or `parse_error` |
-| `model_id` | yes | as resolved by Inspect, not as requested |
-| `prompt_version` | yes | SHA-256 prefix of the prompt asset |
-| `run_id` | yes | Inspect eval run identifier; joins back to the `.eval` log |
-| `thinking` | no | contents of `<thinking>`, or null |
-| `raw_completion` | no | full model output, retained when `label` is `parse_error` |
+| `sample_id` | `classifier_labels` (PK part) | joins to the harness `samples` table |
+| `run_id` | `classifier_labels` (PK part) | Inspect eval run identifier; joins back to the `.eval` log |
+| `label` | `classifier_labels` (NOT NULL) | one of the six AEI label strings, or `parse_error` |
+| `model_id` | `classifier_runs` | as resolved by Inspect, not as requested |
+| `prompt_version` | `classifier_runs` | SHA-256 prefix of the prompt asset |
+| `thinking` | — | contents of `<thinking>`, or null |
+| `raw_completion` | — | full model output, retained when `label` is `parse_error` |
+
+`model_id` and `prompt_version` are run-level facts, so a record disagreeing with the header
+means the file was edited or concatenated by hand. **The importer checks them against the
+header and refuses the file on a mismatch** rather than picking a winner.
 
 ### 6.2 Run header
 
@@ -297,6 +304,34 @@ model parameters, `prompt_version`, `renderer_version`, `run_id`, the SHA-256 of
 The `sample.jsonl` hash is load-bearing: it makes a label set attributable to a specific
 frozen draw, which is the pre-registration property §3 of the H1 spec establishes. The
 expected value is `bcf3e812d96cb2357b66d14b0498d4c2722870f07631543185ac6c5885823bc9`.
+
+The header is exactly the `classifier_runs` row (section 8.3). One header per file, and
+section 9's ban on append and resume is what keeps that true.
+
+### 6.3 One file per run, named for the run
+
+A run writes one file and never appends, so N judge models means N files. The path carries
+the two facts that distinguish them:
+
+```
+out/classifier_labels__<model-slug>__<prompt_version>.jsonl
+out/classifier_labels__anthropic-claude-sonnet-5__a3f19c2e8b04.jsonl
+```
+
+`<model-slug>` is `model_id` with `/` and `.` replaced by `-`. The convention is a
+convenience, not a source of truth — the header inside the file is authoritative, and no
+tool parses the filename. It exists because the alternative, seen in the first draft's
+runbook, is N files called `classifier_labels.jsonl` in N directories, distinguished only by
+a path a human chose while tired.
+
+Two runs of the same model at different temperatures collide under this convention. That is
+deliberate: put them in separate directories, because `model_params` is a header field and
+the naming scheme is not the place to encode the full parameter space.
+
+**Judge model selection is a pre-registration decision.** Which models are run, and how many,
+is fixed before the labels are seen — the same reasoning section 8.3 applies to the reveal
+run, one level up. Adding a judge after seeing that the existing ones disagree with the
+raters, and reporting only the best-agreeing, is model shopping.
 
 ## 7. The `None` / `parse_error` invariant
 
@@ -328,7 +363,7 @@ Accordingly:
 Phase 2 (§5.2) shows the rater the classifier's label and asks whether it is the best
 categorization, replicating AEI's Appendix C protocol to yield a number comparable to 90.7%.
 It is gated on `classifier_labels` being populated, and §8 of the H1 spec has the harness
-refuse phase 2 for any sample lacking a row. This component is its only supplier, so five
+refuse phase 2 for any sample lacking a row. This component is its only supplier, so seven
 consequences belong here rather than being discovered during the reveal build.
 
 ### 8.1 `parse_error` rows are not imported
@@ -346,6 +381,13 @@ The consequence must be reported, not silently absorbed. Those samples leave the
 denominator, so the adequacy number is computed over 296 minus the parse failures, and the
 writeup states both figures.
 
+With several judges stored, the denominator is **per run**: each has its own parse-failure
+set, so each has its own effective *n*. A judge-versus-judge comparison runs over the
+intersection of the runs' successfully-parsed samples, and that intersection is smaller than
+either run's own *n*. Report it explicitly — an agreement figure whose denominator is
+silently the intersection of two failure patterns is not comparable to one computed over a
+single run.
+
 ### 8.2 The parse-failure threshold is a power constraint, not just a diagnostic
 
 Section 7's threshold reads as a sanity guard. Against the reveal phase it is also
@@ -361,18 +403,87 @@ augmentation-side labels.
 **`parse_error` rate is therefore reported broken down by `n_turns` and `gwa_id`,** not just
 as a scalar. A flat distribution is a nuisance; a concentrated one is a bias.
 
-### 8.3 One run can back a reveal sitting
+### 8.3 Many judges stored, one revealed
 
-`classifier_labels.sample_id` is a `PRIMARY KEY`, so the table holds exactly one label per
-sample and therefore one classifier run per database.
+The harness schema as built holds one judge: `classifier_labels.sample_id` is a bare
+`PRIMARY KEY`, so one label per sample and one classifier run per database. That forecloses
+judge-versus-judge agreement, majority-vote or ensemble labels, and prompt-variant
+comparison inside the database — every one of which is a question the corpus can answer for
+the price of a second run.
 
-The JSONL may hold several runs across model or prompt variants — the task is parameterized
-for it — but **which run backs the reveal sitting is a pre-registration decision, fixed
-before rating begins.** Choosing after seeing the labels would let the comparator be
-selected for a favourable adequacy number.
+**The schema gains a run dimension.** `run_id` joins the primary key, and the run's
+provenance is normalized into its own table:
 
-Comparing variants against each other remains available and needs no reveal phase: it is a
-JSONL-to-JSONL comparison, and the `.eval` logs make it a diff.
+```sql
+CREATE TABLE classifier_runs (
+    run_id           TEXT PRIMARY KEY,
+    model_id         TEXT NOT NULL,
+    prompt_version   TEXT NOT NULL,
+    renderer_version TEXT NOT NULL,
+    draw_sha256      TEXT NOT NULL,
+    model_params     TEXT,
+    inspect_version  TEXT,
+    h1_version       TEXT,
+    imported_at      TEXT NOT NULL
+);
+
+CREATE TABLE classifier_labels (
+    sample_id TEXT NOT NULL,
+    run_id    TEXT NOT NULL REFERENCES classifier_runs(run_id),
+    label     TEXT NOT NULL,
+    PRIMARY KEY (sample_id, run_id)
+);
+```
+
+`connect()` already sets `PRAGMA foreign_keys = ON`, so the reference is enforced: a label
+cannot exist without the row recording which instrument produced it. That is the property
+that makes several judges in one database analyzable rather than merely storable — a bare
+`model_id` string on each label row would let two runs of the same model at different
+prompt versions become indistinguishable.
+
+This is a change to the H1 spec's §5.7 and to `src/h1/db.py`. It is cheap **only while no
+`ratings.sqlite` exists**; once a rating sitting has been run it is a migration over live
+judgments. Make it before rating begins.
+
+#### The revealed run
+
+Phase 2 shows the rater one label, so exactly one run backs a reveal sitting. Which one is
+recorded as `reveal_run_id` in the existing `run_config` table, and **is immutable once
+set** — the same treatment `load_sample` already gives `sample_sha256` and `batch_size`,
+refusing a conflicting value rather than overwriting it.
+
+**Which run backs the reveal is a pre-registration decision, fixed before rating begins.**
+Choosing after seeing the labels would let the comparator be selected for a favourable
+adequacy number, and storing several judges makes that temptation concrete in a way the
+single-row schema did not: with five judges in the table, picking the reveal run afterwards
+is a five-way garden of forking paths. The `run_config` immutability is the mechanism that
+takes the choice off the table; making it a schema property rather than a discipline is the
+point.
+
+Phase 2 therefore reads `WHERE run_id = (SELECT value FROM run_config WHERE key =
+'reveal_run_id')`, and the §8 gate — refuse phase 2 for any sample lacking a row — is
+evaluated against that run alone. A sample the reveal run failed to parse is refused even if
+four other judges labelled it.
+
+#### Consequence for blinding
+
+§5.5's server-side blinding is now a claim about *every* stored run, not one. A phase-1
+response must leak no judge's label, and the existing test
+(`test_blind_screen_never_leaks_the_classifier_label`) probes a single fixture label per
+sample. **It must be extended to insert several runs and assert none of them reaches the
+wire.** This is the one place where storing more judges enlarges an existing risk rather
+than adding a new capability, and the blinding test is the only thing standing between a
+live judgment set and contamination.
+
+#### What the analysis gets
+
+`agreement_report(conn, rater_a, rater_b, phase)` compares two raters. With a run dimension
+the natural generalization is a *label source* — a `rater_id` or a `run_id` — which makes
+rater-vs-rater, judge-vs-rater (§6.3) and judge-vs-judge the same function with different
+arguments. Not built here; recorded so the export component does not grow three of them.
+
+Judge-vs-judge needs no reveal phase and no human time, so it can run the moment two label
+files exist.
 
 ### 8.4 Import after the blind phase, not during
 
@@ -397,6 +508,31 @@ reveal build does not rediscover them:
   analysis all carry a `phase` column and the seams were verified by inspection, but phase 2
   is unexercised.
 
+### 8.6 Two runs are comparable only if the instrument was identical
+
+A model comparison is only a model comparison if everything except the model was held fixed.
+Three header fields decide that, and all three are already recorded per run: `draw_sha256`,
+`prompt_version`, `renderer_version`.
+
+- **`draw_sha256` must match** the store's `run_config['sample_sha256']`. The importer
+  rejects a run against a different draw outright — labels for conversations that are not in
+  this database are not merely incomparable, they are unjoinable.
+- **`prompt_version` and `renderer_version` differing is legal but must never be silent.**
+  A prompt-variant comparison is a legitimate experiment; the failure mode is editing the
+  prompt asset between run A and run B and then reading the difference as a model effect.
+
+**Any analysis over two runs reports whether these agree, and a tool comparing runs that
+differ on prompt or renderer version says so in its output rather than proceeding quietly.**
+This is the multi-judge form of the fidelity defect section 4.2 describes: nothing fails, the
+number is simply attributable to the wrong cause.
+
+The comparison itself needs no database — two label files and `sample_id` are enough, and
+the `.eval` logs hold the full prompt and completion per sample if a disagreement needs
+reading. Storing runs in `ratings.sqlite` is for joining judges to *raters*; judge-vs-judge
+is a file-level operation.
+
+### 8.7 `None` labels are revealed, never filtered
+
 Classifier `None` labels **are** revealed, not filtered. Asking whether `None` was the best
 categorization is a meaningful question the prompt's own "use `None` liberally" instruction
 invites, and dropping those items would restrict the adequacy statistic to the classifier's
@@ -407,9 +543,10 @@ actual labels, so filtering would break the comparison this phase exists to make
 
 Mirroring §8 of the H1 spec — fail loudly, never drop silently.
 
-- Refuses to overwrite an existing `classifier_labels.jsonl`; a new run requires an explicit
-  new output path. Same reasoning the H1 spec applies to `sample.jsonl`: the artifact is
-  evidence.
+- Refuses to overwrite an existing label file; a new run requires an explicit new output
+  path. Same reasoning the H1 spec applies to `sample.jsonl`: the artifact is evidence. With
+  several judges this is also what keeps run B from landing on run A's file — the naming
+  convention in section 6.3 makes the collision unlikely, the refusal makes it harmless.
 - **There is no append or resume.** A run either completes and writes one file, or it is
   re-run to a new path. Resume would mean a single label file spanning two model or prompt
   versions, and section 6.2 records those once per file. Inspect's own log retains
@@ -453,10 +590,26 @@ Mirroring §8 of the H1 spec — fail loudly, never drop silently.
 
 **Output**
 
-- Records carry all five `classifier_labels` columns.
+- Records carry `sample_id`, `run_id` and `label`, plus the run-level `model_id` and
+  `prompt_version`.
+- Every record's `model_id` and `prompt_version` equal the header's (section 6.1).
 - Overwrite refusal; input-hash mismatch detection.
 - `parse_error` rate above threshold exits non-zero, and the per-`n_turns` and per-`gwa_id`
   breakdown is produced.
+
+**Multiple runs** (section 8.3, section 8.6)
+
+- Two runs over the same draw produce distinct `run_id`s and files that differ only where
+  the labels differ.
+- The header's `draw_sha256` is identical across runs of the same draw — this is what makes
+  them joinable.
+- Schema: two runs' labels for one `sample_id` coexist; the same `(sample_id, run_id)` twice
+  is rejected by the primary key; a label whose `run_id` has no `classifier_runs` row is
+  rejected by the foreign key.
+- `run_config['reveal_run_id']` is immutable — a second, conflicting value raises rather
+  than overwrites.
+- **Blinding holds with several runs stored**: a phase-1 response leaks no label from any
+  run (section 8.3). This extends the existing single-label test.
 
 **End to end**
 
@@ -493,10 +646,23 @@ Mirroring §8 of the H1 spec — fail loudly, never drop silently.
   failure is silent, and the natural time to notice is after a rating sitting has already
   been spent. Recorded in `h1-implementation-decisions.md`, known limitation 2, and repeated
   in section 8.5 because it blocks this component's only consumer.
-- **Cost and runtime are unestimated.** 296 conversations with a `<thinking>` block each,
-  against a frontier model, on a corpus whose turn counts run to 294. Inspect parallelizes,
-  but a context-window overflow on the long tail would land as `parse_error` and be
-  length-correlated, which is exactly the concentrated failure section 8.2 warns about.
+- **Cost and runtime are unestimated, and multiply by the number of judges.** 296
+  conversations with a `<thinking>` block each, against a frontier model, on a corpus whose
+  turn counts run to 294. Inspect parallelizes, but a context-window overflow on the long
+  tail would land as `parse_error` and be length-correlated, which is exactly the
+  concentrated failure section 8.2 warns about. Estimate the cost of one run before
+  committing to a panel of five.
+- **Parse-failure rate is a property of the model, not just the instrument** (section 8.2).
+  A weaker judge that formats badly loses more samples, so the judges being compared can end
+  up with different effective *n* — and the samples it loses are plausibly the hard ones,
+  which is a bias toward agreement on the easy remainder rather than a neutral shrinkage.
+  The section 8.2 breakdown is therefore per run, and the intersection denominator of
+  section 8.1 is reported for every pairwise comparison.
+- **The schema change in section 8.3 is cheap now and expensive later.** No `ratings.sqlite`
+  exists yet, so `classifier_labels` and `classifier_runs` can simply be redefined. After a
+  rating sitting it is a migration over live judgments, and the harness has no migration
+  machinery. If multiple judges are wanted at all, make the schema change before rating
+  begins even if the extra runs happen much later.
 
 ## 12. Decision log
 
@@ -507,6 +673,12 @@ Mirroring §8 of the H1 spec — fail loudly, never drop silently.
 | Input | `out/sample.jsonl` | Independent of rating progress; `inspect_dataset.jsonl` is per-rater and needs rating finished |
 | Coverage | Full draw, 296 | Incremental batching is not implemented in the harness; a partial run only creates reveal-phase exclusions |
 | Output | JSONL on the table's schema | Run stays repeatable and inspectable without touching a live judgment database |
+| Judges per database | Many stored, one revealed | Judge-vs-judge is a free question; phase 2 can only show one label |
+| Run identity in the schema | `(sample_id, run_id)` PK + `classifier_runs` | A bare `model_id` cannot distinguish two runs of one model at different prompt versions |
+| Which run is revealed | `run_config['reveal_run_id']`, immutable | Pre-registration made a schema property, not a discipline; five stored judges make post-hoc choice a five-way forking path |
+| Judge model list | Pre-registered before the labels are seen | Adding a judge after seeing disagreement and reporting the best is model shopping |
+| Runs per file | One, named for model and prompt version | The header is one-per-file; N files named alike are distinguished only by a tired human's path choice |
+| Cross-run comparability | `draw_sha256` enforced, prompt/renderer differences reported | A prompt edited between runs reads as a model effect; nothing fails (section 8.6) |
 | Label casing | AEI strings verbatim, imported | `labels.py` warns that renaming breaks comparability with AEI aggregates |
 | Label set | Six, natively | `None` is in the paper's prompt; no divergence exists (section 1.2) |
 | Parsing location | Scorer, not solver | Labels land in the eval log and `inspect view` for free |

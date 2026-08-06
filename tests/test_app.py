@@ -19,6 +19,27 @@ from h1.labels import PATTERNS
 # was invisible to the old assertions).
 _CLASSIFIER_LABELS = {"s0": "Feedback Loop", "s1": "Directive", "s2": "Learning"}
 
+# A second judge over the same samples, disagreeing on every one. The database
+# holds several classifier runs (classifier spec section 8.3), and blinding is
+# a claim about *every* stored run, not only the revealed one -- a page that
+# withheld run1's label while leaking run2's would be just as contaminated.
+# `None` is deliberately not used here: it appears in the rater-facing `None`
+# guidance too, so the exact-count assertions below could not tell a leak from
+# the instructions.
+_CLASSIFIER_LABELS_RUN2 = {"s0": "Task Iteration", "s1": "Validation", "s2": "Feedback Loop"}
+
+_RUNS = (
+    ("run1", "claude-opus-5", _CLASSIFIER_LABELS),
+    ("run2", "claude-sonnet-5", _CLASSIFIER_LABELS_RUN2),
+)
+
+# Every label string any stored run assigned. Between the two runs this is five
+# of the six answers, each used exactly once, so "appears exactly twice on the
+# page" below means "radio value plus visible text, and nowhere else".
+_ALL_CLASSIFIER_LABELS = sorted(
+    {*_CLASSIFIER_LABELS.values(), *_CLASSIFIER_LABELS_RUN2.values()}
+)
+
 
 def _sample_file(tmp_path, n=3, contents=None):
     path = tmp_path / "sample.jsonl"
@@ -61,12 +82,19 @@ def _make_client(tmp_path, contents=None):
     db = tmp_path / "r.sqlite"
     conn = connect(db)
     load_sample(conn, _sample_file(tmp_path, contents=contents), batch_size=3)
-    for sample_id, label in _CLASSIFIER_LABELS.items():
+    for run_id, model_id, labels in _RUNS:
         conn.execute(
-            "INSERT INTO classifier_labels (sample_id, label, model_id, prompt_version, run_id)"
-            " VALUES (?, ?, 'claude-opus-5', 'aei-f3', 'run1')",
-            (sample_id, label),
+            "INSERT INTO classifier_runs (run_id, model_id, prompt_version,"
+            " renderer_version, draw_sha256, imported_at)"
+            " VALUES (?, ?, 'aei-f3', 'r1', 'deadbeef', '2026-08-06T00:00:00Z')",
+            (run_id, model_id),
         )
+        for sample_id, label in labels.items():
+            conn.execute(
+                "INSERT INTO classifier_labels (sample_id, run_id, label) VALUES (?, ?, ?)",
+                (sample_id, run_id, label),
+            )
+    conn.execute("INSERT INTO run_config (key, value) VALUES ('reveal_run_id', 'run1')")
     conn.commit()
     conn.close()
     return TestClient(create_app(db))
@@ -91,27 +119,36 @@ def test_blind_screen_never_leaks_the_classifier_label(client):
     # Each classifier label is also one of the six permitted answers, so it
     # legitimately appears exactly twice in the decision panel: once as the
     # radio `value` attribute and once as the visible <strong> text. Any leak
-    # -- the shown sample's label or another sample's -- would be a third.
-    for sample_id, label in _CLASSIFIER_LABELS.items():
-        assert body.count(label) == 2, f"{sample_id} label {label!r} appears elsewhere"
+    # -- the shown sample's label, another sample's, or another *run's* -- would
+    # be a third.
+    for label in _ALL_CLASSIFIER_LABELS:
+        assert body.count(label) == 2, f"label {label!r} appears elsewhere"
 
     # Stronger: outside the decision panel (which is the only place the answer
     # vocabulary belongs), no classifier label may appear at all. This is what
     # catches a leak into the transcript, the title, or the progress line.
     outside_panel = body.split('<aside id="decision">')[0]
-    for label in _CLASSIFIER_LABELS.values():
+    for label in _ALL_CLASSIFIER_LABELS:
         assert label not in outside_panel
 
-    assert "claude-opus-5" not in body
+    for run_id, model_id, _labels in _RUNS:
+        assert model_id not in body
+        assert run_id not in body
     assert "aei-f3" not in body
-    assert "run1" not in body
     assert "classifier" not in body.lower()
 
     # Headers are part of the response too, and a cookie would let state ride
     # along between samples.
     headers = " ".join(f"{k}: {v}" for k, v in r.headers.items())
     assert "set-cookie" not in headers.lower()
-    for probe in (*_CLASSIFIER_LABELS.values(), "claude-opus-5", "aei-f3", "run1", "classifier"):
+    probes = (
+        *_ALL_CLASSIFIER_LABELS,
+        *(model_id for _run, model_id, _labels in _RUNS),
+        *(run_id for run_id, _model, _labels in _RUNS),
+        "aei-f3",
+        "classifier",
+    )
+    for probe in probes:
         assert probe.lower() not in headers.lower()
     assert shown in _CLASSIFIER_LABELS
 

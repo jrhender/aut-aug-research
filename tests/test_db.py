@@ -1,4 +1,5 @@
 import json
+import sqlite3
 
 import pytest
 
@@ -42,7 +43,72 @@ def test_connect_creates_all_tables(tmp_path):
         r["name"]
         for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
-    assert {"samples", "run_config", "assignments", "judgments", "classifier_labels"} <= names
+    assert {
+        "samples",
+        "run_config",
+        "assignments",
+        "judgments",
+        "classifier_runs",
+        "classifier_labels",
+    } <= names
+
+
+def _add_run(conn, run_id, model_id="claude-opus-5"):
+    conn.execute(
+        "INSERT INTO classifier_runs (run_id, model_id, prompt_version,"
+        " renderer_version, draw_sha256, imported_at)"
+        " VALUES (?, ?, 'aei-f3', 'r1', 'deadbeef', '2026-08-06T00:00:00Z')",
+        (run_id, model_id),
+    )
+
+
+def test_several_judge_runs_can_label_the_same_sample(tmp_path):
+    # The point of the (sample_id, run_id) key: judge-vs-judge agreement is a
+    # question the corpus can answer for the price of a second run, and the
+    # original single-column key foreclosed it.
+    conn = connect(tmp_path / "r.sqlite")
+    _add_run(conn, "run1", "claude-opus-5")
+    _add_run(conn, "run2", "claude-sonnet-5")
+    conn.executemany(
+        "INSERT INTO classifier_labels (sample_id, run_id, label) VALUES (?, ?, ?)",
+        [("s0", "run1", "Directive"), ("s0", "run2", "Learning")],
+    )
+
+    rows = conn.execute(
+        "SELECT r.model_id, l.label FROM classifier_labels l"
+        " JOIN classifier_runs r USING (run_id)"
+        " WHERE l.sample_id = 's0' ORDER BY r.model_id"
+    ).fetchall()
+    assert [(r["model_id"], r["label"]) for r in rows] == [
+        ("claude-opus-5", "Directive"),
+        ("claude-sonnet-5", "Learning"),
+    ]
+
+
+def test_one_label_per_sample_per_run(tmp_path):
+    conn = connect(tmp_path / "r.sqlite")
+    _add_run(conn, "run1")
+    conn.execute(
+        "INSERT INTO classifier_labels (sample_id, run_id, label) VALUES ('s0', 'run1', 'Directive')"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO classifier_labels (sample_id, run_id, label)"
+            " VALUES ('s0', 'run1', 'Learning')"
+        )
+
+
+def test_a_label_cannot_exist_without_its_run(tmp_path):
+    # No label without the instrument that produced it: a model_id alone cannot
+    # distinguish two runs of one model at different prompt versions, so the
+    # provenance row is what makes several judges analyzable rather than merely
+    # storable.
+    conn = connect(tmp_path / "r.sqlite")
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO classifier_labels (sample_id, run_id, label)"
+            " VALUES ('s0', 'no-such-run', 'Directive')"
+        )
 
 
 def test_load_sample_inserts_only_the_live_batch(tmp_path):

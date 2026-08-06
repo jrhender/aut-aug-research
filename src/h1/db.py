@@ -55,12 +55,32 @@ CREATE TABLE IF NOT EXISTS judgments (
     harness_version  TEXT NOT NULL
 );
 
+-- One row per classifier run. Provenance lives here rather than on each label
+-- because it is a property of the run: a bare model_id on the label row cannot
+-- distinguish two runs of the same model at different prompt versions.
+CREATE TABLE IF NOT EXISTS classifier_runs (
+    run_id           TEXT PRIMARY KEY,
+    model_id         TEXT NOT NULL,
+    prompt_version   TEXT NOT NULL,
+    renderer_version TEXT NOT NULL,
+    draw_sha256      TEXT NOT NULL,
+    model_params     TEXT,
+    inspect_version  TEXT,
+    h1_version       TEXT,
+    imported_at      TEXT NOT NULL
+);
+
+-- Keyed by (sample_id, run_id) so several judge models can be stored and
+-- compared in one database. Phase 2 shows one label, so the revealed run is
+-- named by run_config['reveal_run_id'] and is immutable once set; the phase-2
+-- gate is evaluated against that run alone. The foreign key -- enforced,
+-- `connect` sets PRAGMA foreign_keys -- is what makes several judges
+-- *analyzable* rather than merely storable: no label without its instrument.
 CREATE TABLE IF NOT EXISTS classifier_labels (
-    sample_id      TEXT PRIMARY KEY,
-    label          TEXT NOT NULL,
-    model_id       TEXT NOT NULL,
-    prompt_version TEXT NOT NULL,
-    run_id         TEXT NOT NULL
+    sample_id TEXT NOT NULL,
+    run_id    TEXT NOT NULL REFERENCES classifier_runs(run_id),
+    label     TEXT NOT NULL,
+    PRIMARY KEY (sample_id, run_id)
 );
 """
 

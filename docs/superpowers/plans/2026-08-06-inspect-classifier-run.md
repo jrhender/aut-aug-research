@@ -15,31 +15,58 @@
 ## Baseline
 
 `h1-rating-harness` has landed on `main` and this branch is rebased onto it, so the harness
-is present. Verified 2026-08-06:
+is present. Verified 2026-08-06 on macOS, re-verified 2026-08-06 on Linux:
 
 | Check | Result |
 | :-- | :-- |
 | `src/h1/labels.py`, `out/sample.jsonl`, `pyproject.toml` | present |
-| `shasum -a 256 out/sample.jsonl` | `bcf3e812d96cb2357b66d14b0498d4c2722870f07631543185ac6c5885823bc9` — matches the pinned draw |
-| Baseline suite | **99 passed**, warning-free |
-| `inspect-ai` | **0.3.252**, installed in the worktree `.venv` and in `pyproject.toml` |
+| `sha256sum out/sample.jsonl` | `bcf3e812d96cb2357b66d14b0498d4c2722870f07631543185ac6c5885823bc9` — matches the pinned draw |
+| Baseline suite | **102 passed**, warning-free (99 before the section 8.3 schema change) |
+| `inspect-ai` | **0.3.252**, in `pyproject.toml` and resolved by `uv sync` |
+| `classifier_runs` / `classifier_labels` schema | **already migrated** to the multi-judge shape, see below |
 
-**Running the tests.** `uv run pytest` is the documented command, but `uv` cannot write its
-cache under some sandboxes; `UV_CACHE_DIR="$TMPDIR/uvcache"` works around it. The worktree
-virtualenv also works directly:
+On macOS the hash command is `shasum -a 256`; the digest is the same.
+
+**The schema change of classifier spec section 8.3 has already landed** in `src/h1/db.py`:
+`classifier_labels` is keyed `(sample_id, run_id)` with a foreign key into a new
+`classifier_runs` provenance table, so several judge models can be stored and compared in
+one database. It was done ahead of this plan because no `ratings.sqlite` exists yet, which
+makes it a redefinition rather than a migration over live judgments. Nothing in Tasks 1-8
+depends on it beyond the column names in Task 5.
+
+**Running the tests.**
 
 ```bash
-.venv/bin/python -m pytest -q
+uv run pytest -q
 ```
 
-**Under a sandbox, Inspect needs `HOME` redirected.** `platformdirs` hardcodes
-`~/Library/Application Support` on macOS, and Inspect opens a trace log there at the start
-of every `eval()`. If that path is not writable the run dies with `PermissionError` before
-any model call. Outside a sandbox this does not arise.
+That is the only invocation this plan uses. It resolves the environment first, so it works
+from a clean checkout with no venv.
+
+**Do not invoke `.venv/bin/python` directly.** A virtualenv is not portable across
+platforms: the `.venv` committed to this worktree was built on macOS — `pyvenv.cfg` records
+`home = /opt/homebrew/opt/python@3.14/bin` — so on Linux every interpreter symlink in
+`.venv/bin/` dangles and the command fails with `No such file or directory`. `uv run`
+rebuilds it in place. Earlier drafts of this plan used `.venv/bin/python -m pytest`; that
+was a macOS-only shortcut and has been removed throughout.
+
+**If `uv` cannot write its cache** (some sandboxes), point it somewhere writable. Set an
+absolute path — do not write `"$TMPDIR/uvcache"`, because `TMPDIR` is routinely unset on
+Linux and the value then expands to `/uvcache`, which is not writable:
 
 ```bash
-mkdir -p "$TMPDIR/fakehome"
-HOME="$TMPDIR/fakehome" .venv/bin/python -m pytest -q
+export UV_CACHE_DIR="${TMPDIR:-/tmp}/uvcache"
+```
+
+**`HOME` redirection is a macOS-only workaround and is not needed on Linux.** Inspect opens
+a trace log under the `platformdirs` user data directory at the start of every `eval()`, and
+a run dies with `PermissionError` before any model call if that path is not writable. On
+macOS `platformdirs` hardcodes `~/Library/Application Support`, which some sandboxes deny;
+on Linux it follows XDG and resolves to `~/.local/share/inspect_ai`, which is writable in
+this sandbox (verified). Only if that directory is denied:
+
+```bash
+export HOME="${TMPDIR:-/tmp}/fakehome" && mkdir -p "$HOME"
 ```
 
 If the baseline does not pass, stop and report rather than building on it.
@@ -95,7 +122,7 @@ The prompt is the instrument. It goes first because every other component consum
 Already done — `inspect-ai>=0.3.252` is in `pyproject.toml` and installed. Confirm:
 
 ```bash
-.venv/bin/python -c "import inspect_ai; print(inspect_ai.__version__)"
+uv run python -c "import inspect_ai; print(inspect_ai.__version__)"
 ```
 
 Expected: `0.3.252` or later.
@@ -866,7 +893,7 @@ git commit -m "feat: frozen draw loader with pre-registration hash verification"
 
 **Interfaces:**
 - Consumes: nothing.
-- Produces: `write_labels(path, header: dict, records: list[dict]) -> None`, `run_header(**kwargs) -> dict`, `TABLE_COLUMNS: tuple[str, ...]`.
+- Produces: `write_labels(path, header: dict, records: list[dict]) -> None`, `run_header(**kwargs) -> dict`, `TABLE_COLUMNS: tuple[str, ...]`, `RECORD_COLUMNS: tuple[str, ...]`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -877,7 +904,12 @@ import json
 
 import pytest
 
-from h1.classifier.output import TABLE_COLUMNS, run_header, write_labels
+from h1.classifier.output import (
+    RECORD_COLUMNS,
+    TABLE_COLUMNS,
+    run_header,
+    write_labels,
+)
 
 
 def _record(sample_id="aaa", label="Learning"):
@@ -906,8 +938,17 @@ def _header():
 
 
 def test_table_columns_match_the_harness_schema():
-    """These five are the classifier_labels columns in src/h1/db.py."""
-    assert TABLE_COLUMNS == ("sample_id", "label", "model_id", "prompt_version", "run_id")
+    """These three are the classifier_labels columns in src/h1/db.py.
+
+    `run_id` is half the primary key: the table stores several judge models
+    over the same samples (classifier spec section 8.3).
+    """
+    assert TABLE_COLUMNS == ("sample_id", "run_id", "label")
+
+
+def test_records_also_carry_the_run_level_fields():
+    """Redundant with the header, and checked against it by the importer."""
+    assert RECORD_COLUMNS == ("sample_id", "run_id", "label", "model_id", "prompt_version")
 
 
 def test_writes_a_header_then_one_line_per_record(tmp_path):
@@ -919,12 +960,20 @@ def test_writes_a_header_then_one_line_per_record(tmp_path):
     assert all(line["record_type"] == "label" for line in lines[1:])
 
 
-def test_records_carry_every_table_column(tmp_path):
+def test_records_carry_every_required_column(tmp_path):
     path = tmp_path / "classifier_labels.jsonl"
     write_labels(path, _header(), [_record()])
     record = json.loads(path.read_text(encoding="utf-8").splitlines()[1])
-    for column in TABLE_COLUMNS:
+    for column in RECORD_COLUMNS:
         assert column in record
+
+
+def test_the_header_names_the_run_its_records_belong_to(tmp_path):
+    """A file is one run: the header is that run's `classifier_runs` row."""
+    path = tmp_path / "classifier_labels.jsonl"
+    write_labels(path, _header(), [_record("aaa"), _record("bbb")])
+    lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert {line["run_id"] for line in lines[1:]} == {lines[0]["run_id"]}
 
 
 def test_thinking_and_raw_completion_are_retained(tmp_path):
@@ -983,11 +1032,18 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'h1.classifier.output'
 Create `src/h1/classifier/output.py`:
 
 ```python
-"""Write classifier_labels.jsonl.
+"""Write a run's classifier labels.
 
-The first five fields of each record are exactly the columns of the harness's
+`sample_id`, `run_id` and `label` are exactly the columns of the harness's
 `classifier_labels` table (src/h1/db.py), so the importer is a straight load.
-`thinking` and `raw_completion` are additive and ignored by it.
+`model_id` and `prompt_version` are run-level facts, carried redundantly on
+each record so a single line is self-describing; the importer checks them
+against the header and refuses a file where they disagree. `thinking` and
+`raw_completion` are additive and ignored by it.
+
+One file per run, never appended to: the header is the `classifier_runs` row,
+and a file spanning two models could not have one. See classifier spec section
+6.3 for the naming convention across judge models.
 
 Writing a file rather than the database keeps the run repeatable and
 inspectable without touching a database that holds live judgments.
@@ -997,7 +1053,12 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-TABLE_COLUMNS = ("sample_id", "label", "model_id", "prompt_version", "run_id")
+# The `classifier_labels` columns.
+TABLE_COLUMNS = ("sample_id", "run_id", "label")
+
+# What every record must carry: the table columns plus the run-level fields the
+# importer cross-checks against the header.
+RECORD_COLUMNS = (*TABLE_COLUMNS, "model_id", "prompt_version")
 
 
 def run_header(
@@ -1034,7 +1095,7 @@ def write_labels(path, header: dict, records: list[dict]) -> None:
             "rather than replacing one."
         )
     for record in records:
-        missing = [column for column in TABLE_COLUMNS if column not in record]
+        missing = [column for column in RECORD_COLUMNS if column not in record]
         if missing:
             raise ValueError(
                 f"record {record.get('sample_id')!r} is missing columns: {missing}"
@@ -1049,7 +1110,7 @@ def write_labels(path, header: dict, records: list[dict]) -> None:
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `uv run pytest tests/classifier/test_output.py -v`
-Expected: PASS, 8 tests.
+Expected: PASS, 10 tests.
 
 - [ ] **Step 5: Commit**
 
@@ -1499,7 +1560,7 @@ def collaboration_pattern(sample_path=DRAW_PATH, expected_sha256=DRAW_SHA256) ->
 
 - [ ] **Step 5: Run the tests to verify they pass**
 
-Run: `HOME="$TMPDIR/fakehome" .venv/bin/python -m pytest tests/classifier/test_task.py -v`
+Run: `uv run pytest tests/classifier/test_task.py -v`
 Expected: PASS, 6 tests.
 
 **Do not add `accuracy()` or any grading metric to the scorer.** There is no target to be accurate against, and a scorer that appears to grade invites someone to read its number as the H1 result. `metrics=[]` is verified to work on 0.3.252.
@@ -1770,12 +1831,12 @@ h1-classify = "h1.classifier.cli:cli"
 
 - [ ] **Step 5: Run the tests to verify they pass**
 
-Run: `HOME="$TMPDIR/fakehome" .venv/bin/python -m pytest tests/classifier/test_cli.py -v`
+Run: `uv run pytest tests/classifier/test_cli.py -v`
 Expected: PASS, 5 tests.
 
 - [ ] **Step 6: Run the full suite**
 
-Run: `HOME="$TMPDIR/fakehome" .venv/bin/python -m pytest -q`
+Run: `uv run pytest -q`
 Expected: all green, no warnings.
 
 - [ ] **Step 7: Write the runbook**
@@ -1806,7 +1867,7 @@ quality. Delete the output afterwards; the writer refuses to overwrite.
 export ANTHROPIC_API_KEY=...
 h1-classify \
     --sample out/sample.jsonl \
-    --out out/classifier_labels.jsonl \
+    --out out/classifier_labels__anthropic-claude-sonnet-5__<prompt_version>.jsonl \
     --model anthropic/claude-sonnet-5
 ```
 
@@ -1818,9 +1879,44 @@ distribution is a nuisance, one concentrated in the high turn-count buckets is
 a bias, because the long tail is where `Task Iteration` and `Feedback Loop`
 live.
 
+`<prompt_version>` is the 12 hex characters `h1-classify` prints in the header;
+`uv run python -c "from h1.classifier.prompt import prompt_version;
+print(prompt_version())"` gives it up front. The filename is a convenience — the
+header inside the file is authoritative and no tool parses the path — but with
+several judge models the alternative is N files called
+`classifier_labels.jsonl`, told apart only by a directory a human picked.
+
+## More than one judge model
+
+Run `h1-classify` once per model, to one file each. The database holds them all:
+`classifier_labels` is keyed `(sample_id, run_id)` with the run's provenance in
+`classifier_runs` (classifier spec section 8.3).
+
+Two things to fix **before** the first run, not after:
+
+- **The model list is pre-registered.** Adding a judge once you have seen the
+  others disagree with the raters, and reporting the one that agrees best, is
+  model shopping.
+- **The instrument is held fixed.** Do not edit the prompt asset between runs.
+  `prompt_version` and `renderer_version` are in every header precisely so a
+  comparison can prove it, and a difference there reads as a model effect while
+  being nothing of the sort.
+
+Each run has its own parse-failure set, so each has its own effective *n*, and a
+judge-vs-judge comparison runs over the intersection. Report that number — it is
+smaller than either run's own.
+
+Judge-vs-judge needs no rater time and no reveal phase: two label files and
+`sample_id` are enough.
+
+A weaker judge fails to parse more often, so the threshold can reject one arm of
+a sweep while the others pass. That is the guard working — but note the runs are
+then not equally powered, and the samples the weak judge lost are plausibly the
+hard ones.
+
 ## Before importing into ratings.sqlite
 
-The importer is not built yet. When it is, four rules from the classifier spec
+The importer is not built yet. When it is, five rules from the classifier spec
 section 8 apply:
 
 1. **Skip `parse_error` rows.** `classifier_labels.label` is `NOT NULL` and the
@@ -1831,21 +1927,31 @@ section 8 apply:
    denominator.
 2. **Import after the blind phase finishes.** Blinding makes a mid-phase import
    safe and is tested, but there is no gain in spending that guarantee.
-3. **One run per database.** `sample_id` is a `PRIMARY KEY`. Which run backs
-   the reveal sitting is a pre-registration decision, fixed before rating —
-   choosing after seeing the labels lets the comparator be picked for a
-   favourable number.
+3. **Many runs per database, one revealed.** `classifier_labels` is keyed
+   `(sample_id, run_id)`, so every judge model can be stored. Phase 2 shows one
+   label, and which run that is goes in `run_config['reveal_run_id']`, immutable
+   once set. It is a pre-registration decision, fixed before rating: choosing
+   after seeing the labels lets the comparator be picked for a favourable
+   number, and with five judges stored that is a five-way choice.
 4. **Do not filter `None` labels.** Asking whether `None` was the best
    categorization is a question the prompt's own "use `None` liberally"
    instruction invites. Dropping those items restricts adequacy to the
    classifier's confident cases and inflates it.
+5. **Check the file against itself and the store.** The header's `draw_sha256`
+   must equal `run_config['sample_sha256']` — labels for conversations that are
+   not in this database are unjoinable, not merely incomparable. Every record's
+   `model_id` and `prompt_version` must equal the header's; a disagreement means
+   the file was hand-edited or two runs were concatenated, and the importer
+   refuses it rather than picking a winner.
 
 ## Provenance
 
 The header line records `model_id`, `prompt_version`, `renderer_version`,
-`run_id`, and the SHA-256 of the draw it ran against. `run_id` joins back to
-the Inspect `.eval` log under `logs/`, which holds the full prompt and
-completion per sample.
+`run_id`, and the SHA-256 of the draw it ran against — it is exactly the
+`classifier_runs` row. `run_id` joins back to the Inspect `.eval` log under
+`logs/`, which holds the full prompt and completion per sample, and is what
+distinguishes one judge's labels from another's in both the file and the
+database.
 ```
 
 - [ ] **Step 8: Commit**
@@ -1862,15 +1968,17 @@ git commit -m "feat: h1-classify CLI and runbook"
 
 Not this plan's work, but the reveal phase is blocked on them and should not rediscover them:
 
-- **The importer** that loads `classifier_labels.jsonl` into `ratings.sqlite`, honouring the four rules in the runbook.
+- **The importer** that loads a label file into `ratings.sqlite`, honouring the five rules in the runbook.
+- **`run_config['reveal_run_id']` has no enforcement yet.** The schema stores several judge runs (classifier spec section 8.3) and `run_config` is a plain key/value table, so nothing currently stops a second, conflicting `reveal_run_id` from being written. The immutability the spec requires belongs in the importer, alongside the `sample_sha256` and `batch_size` refusals `load_sample` already implements — copy that shape.
+- **Phase 2 must filter on the revealed run.** The gate is `WHERE run_id = (SELECT value FROM run_config WHERE key = 'reveal_run_id')`. A phase-2 query that forgets it will return several rows per sample and silently show whichever the database returns first.
 - **`agreement_report` filters on a non-null `label`**, so it returns nothing for a reveal-phase call, which records `adequacy` and no label (`h1-implementation-decisions.md`, known limitation 2). Fix it when phase 2 is built, not on discovering it — the failure is silent, and the natural moment to notice is after a rating sitting has already been spent.
 - **No test exercises the `phase` dimension** anywhere in the harness.
 - **H1 spec §1.3 and §5.3 are stale.** They call the six-label set a divergence from the paper's five-label prompt requiring pre-registration disclosure. `None` is in the paper's prompt. The implementation already follows the corrected reading; only the spec text lags.
 
 ## Self-Review
 
-**Spec coverage.** Classifier spec §4 → Task 1. §4.2 single-source test → Task 1 Step 4. §4.3 rendering and newline preservation → Task 2. §5.1 loader, header skip, hash, metadata → Task 4. §5.1 full-draw coverage → Task 7 (no `--limit`). §5.2 solver → Task 7. §5.3 scorer, canonical casing, `parse_error` outside `LABELS` → Task 3 and Task 7. §6.1 record schema → Task 5. §6.2 run header → Task 5 and Task 8. §7 invariant → Task 3 and Task 6. §8 reveal-phase consequences → runbook, Task 8 Step 7. §9 error handling → Tasks 4, 5, 6, 8. §10 testing → every task. §11 `inspect-ai` dependency → Task 1 Step 1.
+**Spec coverage.** Classifier spec §4 → Task 1. §4.2 single-source test → Task 1 Step 4. §4.3 rendering and newline preservation → Task 2. §5.1 loader, header skip, hash, metadata → Task 4. §5.1 full-draw coverage → Task 7 (no `--limit`). §5.2 solver → Task 7. §5.3 scorer, canonical casing, `parse_error` outside `LABELS` → Task 3 and Task 7. §6.1 record schema → Task 5. §6.2 run header → Task 5 and Task 8. §6.3 one file per run, named for it → runbook, Task 8 Step 7. §7 invariant → Task 3 and Task 6. §8 reveal-phase consequences → runbook, Task 8 Step 7. §8.3 multi-judge schema → already landed in `src/h1/db.py`, see Baseline. §8.6 cross-run comparability → runbook. §9 error handling → Tasks 4, 5, 6, 8. §10 testing → every task. §11 `inspect-ai` dependency → Task 1 Step 1.
 
-**Not implemented by design:** §8.5's two harness defects and the importer, listed above as out of scope — they belong to the reveal build.
+**Not implemented by design:** §8.5's two harness defects, the importer, `reveal_run_id` enforcement, and the judge-vs-judge analysis — all listed above as out of scope, and all belonging to the reveal build or the export component.
 
 **Type consistency.** `parse_label`/`parse_thinking`/`PARSE_ERROR` are used identically in Tasks 3, 7, 8. `load_draw(path, expected_sha256=...)` keeps that keyword in Tasks 4, 7, 8. `run_header` keyword arguments in Task 5 match the call in Task 8. `TABLE_COLUMNS` is defined once in Task 5. `RENDERER_VERSION` is defined in Task 2 and consumed in Task 8. `build_samples` and `collaboration_pattern` signatures match between Task 7's implementation and Task 8's call.

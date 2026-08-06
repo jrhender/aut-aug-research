@@ -2,19 +2,26 @@
 
 ## Environment note
 
-In this sandbox `~/.cache/uv` is not writable. Every `uv` command needs
+In some sandboxes `~/.cache/uv` is not writable. Every `uv` command then needs
 `UV_CACHE_DIR=.uv-cache` (a gitignored directory) or it fails with:
 
     Failed to initialize cache at /Users/john/.cache/uv ... Operation not permitted
 
-All commands below assume this prefix.
+All commands below assume this prefix. Drop it where the default cache works.
+
+`sha256sum` is the Linux hash command; on macOS it is `shasum -a 256`. The
+digest is the same either way.
+
+**Do not run `.venv/bin/python` directly.** A virtualenv is not portable across
+platforms — the committed `.venv` was built on macOS, so on Linux its
+interpreter symlinks dangle. `uv run` rebuilds it in place.
 
 ## One-time setup
 
     UV_CACHE_DIR=.uv-cache uv sync
-    export OEI=/Users/john/.cache/huggingface/hub/datasets--umich-fatml--OpenEconIndex/snapshots/db3fd2079ad7c2706526e19aafda37701c5883ad
+    export OEI="$HOME/.cache/huggingface/hub/datasets--umich-fatml--OpenEconIndex/snapshots/db3fd2079ad7c2706526e19aafda37701c5883ad"
     UV_CACHE_DIR=.uv-cache uv run python -m h1.sampler --oei-dir "$OEI" --out out/sample.jsonl
-    shasum -a 256 out/sample.jsonl     # record this in the findings note
+    sha256sum out/sample.jsonl     # record this in the findings note
 
 This is already done. The frozen draw lives at `out/sample.jsonl`: **296
 samples across 37 GWA strata, every stratum at the full 8-per-stratum
@@ -93,6 +100,17 @@ an operational mechanism for growing a rating session already in progress.
 
 Rater A opens http://localhost:8000/rate/alice, rater B /rate/bob. Use the
 same rater id every session; progress resumes automatically.
+
+**Running the session inside a sandbox** needs two changes: bind to all
+interfaces so the port is reachable from outside the container, and have the
+host publish it.
+
+    H1_DB=out/ratings.sqlite UV_CACHE_DIR=.uv-cache uv run uvicorn h1.app:app \
+        --host 0.0.0.0 --port 8000
+
+Then, on the host: `sbx ports <sandbox-name> --publish 8000:8000/tcp`, where
+`<sandbox-name>` is `$SANDBOX_VM_ID` inside the sandbox. Raters use the host's
+`localhost:8000` as above. Rating on a laptop directly needs neither step.
 
 ### Correcting a judgment
 
