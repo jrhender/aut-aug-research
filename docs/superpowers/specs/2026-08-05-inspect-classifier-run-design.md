@@ -556,6 +556,23 @@ Mirroring §8 of the H1 spec — fail loudly, never drop silently.
   threshold.
 - Transport failures surface as Inspect errors and are visible in the log; they are not
   caught and converted to a label.
+- **A sample that reaches the log with no score is named and fails the run.** Found during
+  implementation: a failed `generate()` — transport error, rate limit, context-window
+  overflow — yields a sample with an empty `scores` dict, not a `parse_error`. Calling it
+  one would put an instrument failure into the label vocabulary, which is section 7's
+  argument applied to a second failure mode; dropping it quietly would let a run that lost
+  samples look complete. It is counted, its `sample_id`s are printed, and any number of them
+  exits non-zero.
+- **A run that did not reach the whole draw is rejected.** Inspect abandons an eval once
+  enough samples error, returning a short log and *no exception* — a 296-sample draw
+  returning a 27-sample log was observed. The number of samples in the log is compared
+  against the draw and a shortfall fails the run on its own, because section 5.1 has this
+  component classify the full draw and a short label file is otherwise indistinguishable
+  from a complete one.
+- The shortfall and no-score messages print **before** the `parse_error` report, whose
+  denominator counts only scored samples: on a badly failed run that report reads
+  `0/0 (0.0%)`, which is reassuring and meaningless unless the reader already knows what is
+  missing from it.
 
 ## 10. Testing
 
@@ -652,6 +669,12 @@ Mirroring §8 of the H1 spec — fail loudly, never drop silently.
   tail would land as `parse_error` and be length-correlated, which is exactly the
   concentrated failure section 8.2 warns about. Estimate the cost of one run before
   committing to a panel of five.
+
+  **Correction, from implementation:** an overflow does *not* land as `parse_error`. The
+  generate call fails, so the sample reaches the log with no score at all, and section 9's
+  no-score guard is what catches it. The length correlation still matters and the concern
+  stands — it is the failure *channel* that was described wrongly, and it is a channel the
+  `parse_error` rate does not measure.
 - **Parse-failure rate is a property of the model, not just the instrument** (section 8.2).
   A weaker judge that formats badly loses more samples, so the judges being compared can end
   up with different effective *n* — and the samples it loses are plausibly the hard ones,

@@ -1,0 +1,146 @@
+# Classifier run — runbook
+
+Produces `classifier_labels.jsonl` for the reveal phase (harness spec §5.2).
+
+## Smoke test first
+
+```bash
+h1-classify --sample out/sample.jsonl --out /tmp/smoke.jsonl \
+    --model mockllm/model --threshold 1.0
+```
+
+Confirms wiring without spending tokens. `mockllm` returns a fixed string that
+does not parse, so every label comes back `parse_error` — `--threshold 1.0` is
+what stops that from exiting non-zero. A clean exit here means the draw
+loaded, the prompt filled, and the writer ran; it says nothing about label
+quality. Delete the output afterwards; the writer refuses to overwrite.
+
+**This command needs network access, despite using `mockllm`.** With
+inspect_ai 0.3.252, a `mockllm` generate whose output carries no usage falls
+through to `count_tokens`, which calls `tiktoken.get_encoding("o200k_base")`
+and fetches the encoding from `openaipublic.blob.core.windows.net`. Where that
+host is blocked — the default-deny sandbox policy, for one — every sample
+fails and the run reports:
+
+```
+the run never reached 269 of the draw's 296 samples; the eval was abandoned early.
+27 of the 27 samples the run reached produced no score and have no label: ...
+```
+
+That is the guard working, not a wiring defect, but it means the smoke test
+cannot validate wiring in a network-restricted environment. The test suite is
+unaffected: it injects a callable `custom_outputs`, which takes a different
+`mockllm` branch that never counts tokens. Either allow that host, or take
+`uv run pytest tests/classifier -q` as the offline wiring check — it covers
+loader, prompt, renderer, parser, scorer, writer and CLI end to end.
+
+## What a non-zero exit means
+
+Three independent conditions fail a run, and the messages print in this order:
+
+1. **The run did not reach the whole draw.** Inspect abandoned the eval early.
+   The label set does not cover the draw and would silently become a set of
+   reveal-phase exclusions.
+2. **Samples reached the log with no score.** Eval failures — transport, rate
+   limit, context overflow — not `parse_error`, and never recorded as labels.
+   Read the `.eval` log for the cause.
+3. **The `parse_error` rate exceeded the threshold.**
+
+Read them in that order. The `parse_error` report's denominator counts only
+samples that scored, so on a badly failed run it says `0/0 (0.0%)` — true, and
+meaningless on its own.
+
+The label file is written even when the run is rejected: exit 1 means "do not
+import this", not "there is nothing to diagnose".
+
+## The real run
+
+```bash
+export ANTHROPIC_API_KEY=...
+h1-classify \
+    --sample out/sample.jsonl \
+    --out out/classifier_labels__anthropic-claude-sonnet-5__<prompt_version>.jsonl \
+    --model anthropic/claude-sonnet-5
+```
+
+296 samples, each producing a `<thinking>` block. Inspect parallelizes.
+
+Exit code 1 means the parse-failure rate exceeded 5%. **Do not import a run
+that exited non-zero.** Read the breakdown on stderr first: a flat failure
+distribution is a nuisance, one concentrated in the high turn-count buckets is
+a bias, because the long tail is where `Task Iteration` and `Feedback Loop`
+live.
+
+`<prompt_version>` is the 12 hex characters `h1-classify` prints in the header;
+`uv run python -c "from h1.classifier.prompt import prompt_version;
+print(prompt_version())"` gives it up front. The filename is a convenience — the
+header inside the file is authoritative and no tool parses the path — but with
+several judge models the alternative is N files called
+`classifier_labels.jsonl`, told apart only by a directory a human picked.
+
+## More than one judge model
+
+Run `h1-classify` once per model, to one file each. The database holds them all:
+`classifier_labels` is keyed `(sample_id, run_id)` with the run's provenance in
+`classifier_runs` (classifier spec section 8.3).
+
+Two things to fix **before** the first run, not after:
+
+- **The model list is pre-registered.** Adding a judge once you have seen the
+  others disagree with the raters, and reporting the one that agrees best, is
+  model shopping.
+- **The instrument is held fixed.** Do not edit the prompt asset between runs.
+  `prompt_version` and `renderer_version` are in every header precisely so a
+  comparison can prove it, and a difference there reads as a model effect while
+  being nothing of the sort.
+
+Each run has its own parse-failure set, so each has its own effective *n*, and a
+judge-vs-judge comparison runs over the intersection. Report that number — it is
+smaller than either run's own.
+
+Judge-vs-judge needs no rater time and no reveal phase: two label files and
+`sample_id` are enough.
+
+A weaker judge fails to parse more often, so the threshold can reject one arm of
+a sweep while the others pass. That is the guard working — but note the runs are
+then not equally powered, and the samples the weak judge lost are plausibly the
+hard ones.
+
+## Before importing into ratings.sqlite
+
+The importer is not built yet. When it is, five rules from the classifier spec
+section 8 apply:
+
+1. **Skip `parse_error` rows.** `classifier_labels.label` is `NOT NULL` and the
+   reveal screen renders whatever it finds; asking a rater whether
+   `parse_error` is the best categorization has no meaningful answer. Skipping
+   composes with the existing gate — a sample with no row is refused for phase
+   2 automatically. Report how many were skipped; they leave the phase-2
+   denominator.
+2. **Import after the blind phase finishes.** Blinding makes a mid-phase import
+   safe and is tested, but there is no gain in spending that guarantee.
+3. **Many runs per database, one revealed.** `classifier_labels` is keyed
+   `(sample_id, run_id)`, so every judge model can be stored. Phase 2 shows one
+   label, and which run that is goes in `run_config['reveal_run_id']`, immutable
+   once set. It is a pre-registration decision, fixed before rating: choosing
+   after seeing the labels lets the comparator be picked for a favourable
+   number, and with five judges stored that is a five-way choice.
+4. **Do not filter `None` labels.** Asking whether `None` was the best
+   categorization is a question the prompt's own "use `None` liberally"
+   instruction invites. Dropping those items restricts adequacy to the
+   classifier's confident cases and inflates it.
+5. **Check the file against itself and the store.** The header's `draw_sha256`
+   must equal `run_config['sample_sha256']` — labels for conversations that are
+   not in this database are unjoinable, not merely incomparable. Every record's
+   `model_id` and `prompt_version` must equal the header's; a disagreement means
+   the file was hand-edited or two runs were concatenated, and the importer
+   refuses it rather than picking a winner.
+
+## Provenance
+
+The header line records `model_id`, `prompt_version`, `renderer_version`,
+`run_id`, and the SHA-256 of the draw it ran against — it is exactly the
+`classifier_runs` row. `run_id` joins back to the Inspect `.eval` log under
+`logs/`, which holds the full prompt and completion per sample, and is what
+distinguishes one judge's labels from another's in both the file and the
+database.

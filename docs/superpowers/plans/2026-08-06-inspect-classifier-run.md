@@ -329,7 +329,7 @@ If `test_asset_carries_the_rater_facing_text_verbatim` fails, the asset and `app
 - [ ] **Step 8: Run the full suite**
 
 Run: `uv run pytest -q`
-Expected: 109 passed, no warnings.
+Expected: 112 passed, no warnings.
 
 - [ ] **Step 9: Commit**
 
@@ -651,7 +651,7 @@ def parse_thinking(completion: str) -> str | None:
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `uv run pytest tests/classifier/test_parse.py -v`
-Expected: PASS, 25 tests (the parametrized cases count individually).
+Expected: PASS, 22 tests (the parametrized cases count individually).
 
 - [ ] **Step 5: Commit**
 
@@ -1323,7 +1323,7 @@ def format_report(report: dict) -> str:
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `uv run pytest tests/classifier/test_report.py -v`
-Expected: PASS, 12 tests.
+Expected: PASS, 11 tests.
 
 - [ ] **Step 5: Commit**
 
@@ -1832,7 +1832,24 @@ h1-classify = "h1.classifier.cli:cli"
 - [ ] **Step 5: Run the tests to verify they pass**
 
 Run: `uv run pytest tests/classifier/test_cli.py -v`
-Expected: PASS, 5 tests.
+Expected: PASS, 7 tests.
+
+**Deviation from the literal `cli.py` above, made during implementation.** Two failure modes
+the plan's version does not survive, both found by running the smoke test:
+
+- A sample whose `generate()` failed reaches the log with an **empty `scores` dict**, so
+  `next(iter(sample.scores.values()))` raises a bare `StopIteration` and the run writes
+  nothing at all. One context-window overflow on the long tail would discard a whole
+  296-sample frontier-model run. Scoreless samples are now skipped, named on stderr as eval
+  failures explicitly *not* `parse_error` (spec §9 keeps transport failures out of the label
+  vocabulary), and fail the run.
+- Inspect **abandons an eval early** once enough samples error, returning a short log and no
+  exception — a 296-sample draw returned a 27-sample log. The sample count is now compared
+  against the draw, and a shortfall fails the run on its own, because spec §5.1 classifies
+  the full draw and a short label file is otherwise indistinguishable from a complete one.
+
+Both messages print before the `parse_error` report, whose denominator counts only scored
+samples and therefore reads `0/0 (0.0%)` on a badly failed run. Spec §9 records all three.
 
 - [ ] **Step 6: Run the full suite**
 

@@ -1,0 +1,28 @@
+Human: Consider the following conversation:
+
+<conversation>
+{conversation}
+</conversation>
+
+Your task is to analyze human-AI interactions in conversation transcripts to identify the primary collaboration pattern. Focus on how the human structures their requests and engages with the AI assistant. Analyze the interaction according to these collaboration patterns:
+
+- Directive - Human delegates complete task execution to AI with minimal interaction
+- Feedback Loop - Human and AI engage in iterative dialogue to complete task with human mainly providing feedback from the environment
+- Task Iteration - Human and AI engage in iterative dialogue to complete a task with the human refining the AI outputs
+- Learning - Human seeks understanding and explanation rather than direct task completion
+- Validation - Human uses AI to check or validate their own work
+
+Based on your analysis, identify which of the above is most representative of the user's response. If multiple patterns are present, select the one that is most appears most frequently. If you are unsure or there is not enough context to determine the most representative pattern, return 'None' as your answer. Use 'None' liberally---for only some conversations will this task be possible.
+
+Before providing your final analysis for each response, use the <thinking> tags to break down your reasoning process. Consider the context, the user's words, and how they align with the defined patterns. Provide your output in the following format:
+
+<thinking>
+Your 2-3 sentence thinking about your decision. Include specific examples from the conversation and mention any relevant user response patterns observed.
+</thinking>
+<answer>
+Your classification from the list (including only the name of the collaboration pattern) or 'None'
+</answer>
+
+Using this information, identify the primary collaboration pattern in the provided conversation. Ensure your classification is the name of a collaboration pattern or 'None'.
+
+Assistant:
