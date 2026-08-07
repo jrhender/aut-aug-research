@@ -55,13 +55,19 @@ import this", not "there is nothing to diagnose".
 
 ## The real run
 
+Judge models are reached through **OpenRouter**, so one key covers every judge
+in a multi-model panel:
+
 ```bash
-export ANTHROPIC_API_KEY=...
+export OPENROUTER_API_KEY=...
 h1-classify \
     --sample out/sample.jsonl \
-    --out out/classifier_labels__anthropic-claude-sonnet-5__<prompt_version>.jsonl \
-    --model anthropic/claude-sonnet-5
+    --out out/classifier_labels__openrouter-anthropic-claude-sonnet-5__<prompt_version>.jsonl \
+    --model openrouter/anthropic/claude-sonnet-5
 ```
+
+Model ids are `openrouter/<vendor>/<model>`. Inspect 0.3.252 ships the
+provider; `openrouter.ai` must be allowed by the network policy.
 
 296 samples, each producing a `<thinking>` block. Inspect parallelizes.
 
@@ -70,6 +76,31 @@ that exited non-zero.** Read the breakdown on stderr first: a flat failure
 distribution is a nuisance, one concentrated in the high turn-count buckets is
 a bias, because the long tail is where `Task Iteration` and `Feedback Loop`
 live.
+
+### What OpenRouter costs you in provenance
+
+OpenRouter is a router, not a model. It picks an upstream — Anthropic-direct,
+Bedrock, Vertex, and for open-weight models a pool of hosts at differing
+quantizations — per request, and may fall back mid-run. The consequence for
+this instrument:
+
+**`model_id` records the OpenRouter slug you asked for, not the backend that
+served each sample.** Two runs stamped `openrouter/anthropic/claude-sonnet-5`
+may have been answered by different infrastructure, and a single run may be
+internally mixed. That weakens the provenance the run header exists to
+provide, and it is exactly the confound section 8.6 of the spec warns about
+for prompt and renderer versions — a difference that reads as a model effect
+while being nothing of the sort.
+
+It matters most for open-weight judges, where quantization varies by host, and
+least for `openrouter/anthropic/*`, where the upstreams serve the same weights.
+
+Inspect's OpenRouter provider accepts `models` (a fallback list) and `provider`
+(a routing-preference dict, e.g. `{"order": [...], "allow_fallbacks": false}`)
+as model args, which is how routing gets pinned. `h1-classify` has no flag for
+them today — `model_args` is a test-injection seam with no CLI surface — so
+pinning would need one adding. Until then, treat the backend as unpinned and
+say so in the writeup rather than implying a clean model comparison.
 
 `<prompt_version>` is the 12 hex characters `h1-classify` prints in the header;
 `uv run python -c "from h1.classifier.prompt import prompt_version;

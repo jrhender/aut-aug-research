@@ -227,6 +227,19 @@ nesting remains real at the sampling level and is still recorded.
 Prompt template plus `generate()`. A single model, per §7. Model and temperature are task
 parameters; whatever is resolved is recorded in the `.eval` log.
 
+**Judges are reached through OpenRouter** (`openrouter/<vendor>/<model>`), so one key covers
+a multi-model panel. The cost is to provenance: OpenRouter is a router, and `model_id`
+records the slug requested, not the upstream that served each sample. It may route across
+Anthropic-direct, Bedrock and Vertex, or — for open-weight models — across hosts at
+differing quantizations, and it may fall back mid-run. So a run's `model_id` names the
+*requested* model and the backend is unpinned, which is the section 8.6 confound one level
+down: two runs stamped identically need not have been served identically. It bites hardest
+for open-weight judges and least for `openrouter/anthropic/*`.
+
+Inspect's provider accepts `models` and `provider` routing arguments that would pin this;
+exposing them on the CLI is not done, and until it is, the writeup states that the serving
+backend was not pinned rather than implying a clean model comparison.
+
 ### 5.3 Answer parser, as a scorer
 
 Parsing is a **scorer**, not solver-side post-processing, so labels land in the eval log's
@@ -315,7 +328,7 @@ the two facts that distinguish them:
 
 ```
 out/classifier_labels__<model-slug>__<prompt_version>.jsonl
-out/classifier_labels__anthropic-claude-sonnet-5__a3f19c2e8b04.jsonl
+out/classifier_labels__openrouter-anthropic-claude-sonnet-5__ee587f1ca019.jsonl
 ```
 
 `<model-slug>` is `model_id` with `/` and `.` replaced by `-`. The convention is a
@@ -702,6 +715,7 @@ Mirroring §8 of the H1 spec — fail loudly, never drop silently.
 | Judge model list | Pre-registered before the labels are seen | Adding a judge after seeing disagreement and reporting the best is model shopping |
 | Runs per file | One, named for model and prompt version | The header is one-per-file; N files named alike are distinguished only by a tired human's path choice |
 | Cross-run comparability | `draw_sha256` enforced, prompt/renderer differences reported | A prompt edited between runs reads as a model effect; nothing fails (section 8.6) |
+| Model access | OpenRouter, backend unpinned | One key covers a judge panel; `model_id` names the requested slug, not the upstream that served it (section 5.2) |
 | Label casing | AEI strings verbatim, imported | `labels.py` warns that renaming breaks comparability with AEI aggregates |
 | Label set | Six, natively | `None` is in the paper's prompt; no divergence exists (section 1.2) |
 | Parsing location | Scorer, not solver | Labels land in the eval log and `inspect view` for free |

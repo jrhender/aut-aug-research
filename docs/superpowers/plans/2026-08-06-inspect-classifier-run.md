@@ -1858,6 +1858,11 @@ Expected: all green, no warnings.
 
 - [ ] **Step 7: Write the runbook**
 
+> The copy below seeded `docs/superpowers/notes/classifier-runbook.md`, which is now the live
+> document and has since grown sections this copy does not have (the exit conditions, the
+> smoke test's network requirement, the OpenRouter routing caveat). Read the notes file, not
+> this block.
+
 Create `docs/superpowers/notes/classifier-runbook.md`:
 
 ```markdown
@@ -1881,11 +1886,11 @@ quality. Delete the output afterwards; the writer refuses to overwrite.
 ## The real run
 
 ```bash
-export ANTHROPIC_API_KEY=...
+export OPENROUTER_API_KEY=...
 h1-classify \
     --sample out/sample.jsonl \
-    --out out/classifier_labels__anthropic-claude-sonnet-5__<prompt_version>.jsonl \
-    --model anthropic/claude-sonnet-5
+    --out out/classifier_labels__openrouter-anthropic-claude-sonnet-5__<prompt_version>.jsonl \
+    --model openrouter/anthropic/claude-sonnet-5
 ```
 
 296 samples, each producing a `<thinking>` block. Inspect parallelizes.
