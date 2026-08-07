@@ -1,11 +1,38 @@
 # Classifier run — runbook
 
-Produces `classifier_labels.jsonl` for the reveal phase (harness spec §5.2).
+Produces a `classifier_labels` file for the reveal phase (harness spec §5.2).
+
+Every command below is prefixed `uv run`: `h1-classify` is a console script of
+this project, not something on your PATH. `uv run` also resolves the
+environment first, so it works from a clean checkout.
+
+## Pre-flight
+
+```bash
+uv sync
+sha256sum out/sample.jsonl    # macOS: shasum -a 256
+uv run python -c "from h1.classifier.prompt import prompt_version; print(prompt_version())"
+```
+
+- The draw hash must be
+  `bcf3e812d96cb2357b66d14b0498d4c2722870f07631543185ac6c5885823bc9`. The run
+  checks it too and refuses to proceed otherwise — this is just so you know
+  before spending anything.
+- Note the `prompt_version`; it goes in the output filename. Today it is
+  `ee587f1ca019`. If it differs, the prompt asset changed and every earlier
+  label set is against a different instrument.
+- `openrouter.ai` must be allowed by the network policy, and
+  `OPENROUTER_API_KEY` must be exported.
+- **Decide and write down the judge model list now**, before any labels exist.
+  Section "More than one judge model" below explains why this is not optional.
+- **There is no resume.** A run that dies is re-run from scratch to a *new*
+  output path; the writer refuses to overwrite. Inspect's own log keeps the
+  partial run, so nothing is lost by re-running.
 
 ## Smoke test first
 
 ```bash
-h1-classify --sample out/sample.jsonl --out /tmp/smoke.jsonl \
+uv run h1-classify --sample out/sample.jsonl --out /tmp/smoke.jsonl \
     --model mockllm/model --threshold 1.0
 ```
 
@@ -60,9 +87,9 @@ in a multi-model panel:
 
 ```bash
 export OPENROUTER_API_KEY=...
-h1-classify \
+uv run h1-classify \
     --sample out/sample.jsonl \
-    --out out/classifier_labels__openrouter-anthropic-claude-sonnet-5__<prompt_version>.jsonl \
+    --out out/classifier_labels__openrouter-anthropic-claude-sonnet-5__ee587f1ca019.jsonl \
     --model openrouter/anthropic/claude-sonnet-5
 ```
 
@@ -70,6 +97,30 @@ Model ids are `openrouter/<vendor>/<model>`. Inspect 0.3.252 ships the
 provider; `openrouter.ai` must be allowed by the network policy.
 
 296 samples, each producing a `<thinking>` block. Inspect parallelizes.
+Eval logs land in `logs/` unless `--log-dir` says otherwise; they are
+gitignored, because a `.eval` holds the full prompt and completion for every
+one of the 296 conversations, not just the labels.
+
+### Cost, before you spend it
+
+**Cost and runtime for a full run are unmeasured.** 296 conversations, each
+with a `<thinking>` block, against a corpus whose turn counts reach 294. Probe
+it on a slice before committing to a panel of judges:
+
+```bash
+head -21 out/sample.jsonl > /tmp/probe.jsonl        # header + 20 samples
+uv run h1-classify --sample /tmp/probe.jsonl --out /tmp/probe-labels.jsonl \
+    --model openrouter/anthropic/claude-sonnet-5 --no-verify-hash
+```
+
+`--no-verify-hash` is required because a truncated draw does not match the
+pinned SHA-256 — which is the point of the check. **A probe run is never
+imported**: its header carries the wrong `draw_sha256`, so rule 5 below rejects
+it, by design. Read the cost off your OpenRouter dashboard and multiply by
+~15. The first 21 lines are the header plus the 20 lowest `draw_order`
+samples, which is a nested prefix of the draw rather than an arbitrary slice —
+though note it is *not* turn-count representative, and the long tail is where
+the tokens are.
 
 Exit code 1 means the parse-failure rate exceeded 5%. **Do not import a run
 that exited non-zero.** Read the breakdown on stderr first: a flat failure
