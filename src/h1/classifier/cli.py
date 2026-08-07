@@ -6,6 +6,7 @@ parse-failure rate gates the exit code.
 """
 
 import argparse
+import json
 import sys
 
 import inspect_ai
@@ -35,7 +36,49 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="skip the frozen-draw hash check (fixtures and dry runs only)",
     )
+    parser.add_argument(
+        "--model-arg",
+        action="append",
+        default=[],
+        metavar="KEY=JSON",
+        help="provider-specific model argument, repeatable. The value is parsed "
+        "as JSON, falling back to a bare string. Pin OpenRouter's backend with "
+        '--model-arg \'provider={"order":["Anthropic"],"allow_fallbacks":false}\'',
+    )
     return parser
+
+
+# Anything whose name suggests a credential. Model args reach the run header so
+# that a pinned backend is provable after the fact, and headers are shared
+# artifacts -- an api_key passed this way must not ride along into one.
+_SECRET_HINTS = ("key", "token", "secret", "password", "credential")
+
+
+def parse_model_args(pairs) -> dict:
+    """`KEY=JSON` strings to a dict, as Inspect's own `-M` flag accepts.
+
+    JSON because the arguments worth passing are structured: OpenRouter's
+    `provider` is a dict and its `models` is a list. A value that is not valid
+    JSON is kept as a string, so simple cases need no shell quoting.
+    """
+    args = {}
+    for pair in pairs:
+        key, sep, raw = pair.partition("=")
+        if not sep or not key:
+            raise ValueError(f"--model-arg must be KEY=VALUE, got {pair!r}")
+        try:
+            args[key] = json.loads(raw)
+        except json.JSONDecodeError:
+            args[key] = raw
+    return args
+
+
+def redact_model_args(model_args: dict) -> dict:
+    """Credential-looking values masked, for the run header."""
+    return {
+        key: ("<redacted>" if any(h in key.lower() for h in _SECRET_HINTS) else value)
+        for key, value in model_args.items()
+    }
 
 
 def main(argv=None, model_args=None) -> int:
@@ -43,12 +86,17 @@ def main(argv=None, model_args=None) -> int:
     args = _parser().parse_args(argv)
     expected = None if args.no_verify_hash else DRAW_SHA256
 
+    # CLI args first so the test seam can override them; only the CLI's reach the
+    # header, since the seam's values are callables and not serializable.
+    cli_model_args = parse_model_args(args.model_arg)
+    resolved_model_args = {**cli_model_args, **(model_args or {})}
+
     # eval() has no `temperature` parameter; it reaches GenerateConfig via **kwargs
     # and is recorded at log.plan.config.temperature.
     logs = inspect_ai.eval(
         collaboration_pattern(sample_path=args.sample, expected_sha256=expected),
         model=args.model,
-        model_args=model_args or {},
+        model_args=resolved_model_args,
         temperature=args.temperature,
         display="none",
         log_dir=args.log_dir,
@@ -121,7 +169,14 @@ def main(argv=None, model_args=None) -> int:
 
     header = run_header(
         model_id=log.eval.model,
-        model_params={"temperature": args.temperature},
+        # The model args are here so a pinned backend is provable after the
+        # fact. Recording that you asked for one is the whole point of pinning;
+        # a header that omits it leaves the run as unattributable as an
+        # unpinned one.
+        model_params={
+            "temperature": args.temperature,
+            "model_args": redact_model_args(cli_model_args),
+        },
         prompt_version=prompt_version(),
         renderer_version=RENDERER_VERSION,
         run_id=log.eval.run_id,

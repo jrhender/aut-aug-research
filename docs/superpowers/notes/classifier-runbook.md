@@ -146,12 +146,34 @@ while being nothing of the sort.
 It matters most for open-weight judges, where quantization varies by host, and
 least for `openrouter/anthropic/*`, where the upstreams serve the same weights.
 
-Inspect's OpenRouter provider accepts `models` (a fallback list) and `provider`
-(a routing-preference dict, e.g. `{"order": [...], "allow_fallbacks": false}`)
-as model args, which is how routing gets pinned. `h1-classify` has no flag for
-them today — `model_args` is a test-injection seam with no CLI surface — so
-pinning would need one adding. Until then, treat the backend as unpinned and
-say so in the writeup rather than implying a clean model comparison.
+**Pin the backend with `--model-arg`.** Inspect's OpenRouter provider takes
+`provider` (a routing-preference dict) and `models` (a fallback list); the flag
+is repeatable and each value is parsed as JSON:
+
+```bash
+uv run h1-classify \
+    --sample out/sample.jsonl \
+    --out out/classifier_labels__openrouter-anthropic-claude-sonnet-5__ee587f1ca019.jsonl \
+    --model openrouter/anthropic/claude-sonnet-5 \
+    --model-arg 'provider={"order":["Anthropic"],"allow_fallbacks":false}'
+```
+
+`allow_fallbacks: false` is the load-bearing half. Without it OpenRouter may
+reroute mid-run when the preferred upstream is busy, which is the failure this
+is meant to exclude — an order preference alone is a hint, not a pin. The
+trade is availability: a pinned run fails where an unpinned one would have
+silently degraded, and that is the right way round for an instrument.
+
+The resolved model args are written into the run header under `model_params`,
+so a pinned backend is provable after the fact — recording that you pinned it
+is the point, and a header omitting it leaves the run as unattributable as an
+unpinned one. Values whose names look like credentials are redacted there,
+since headers get shared.
+
+Whichever you choose, choose it once and for the whole panel. A run pinned to
+Anthropic-direct against one left to route freely is not a model comparison.
+If you leave the backend unpinned, say so in the writeup rather than implying
+a clean comparison.
 
 `<prompt_version>` is the 12 hex characters `h1-classify` prints in the header;
 `uv run python -c "from h1.classifier.prompt import prompt_version;

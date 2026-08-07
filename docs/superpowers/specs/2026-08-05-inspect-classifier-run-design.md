@@ -236,9 +236,20 @@ differing quantizations, and it may fall back mid-run. So a run's `model_id` nam
 down: two runs stamped identically need not have been served identically. It bites hardest
 for open-weight judges and least for `openrouter/anthropic/*`.
 
-Inspect's provider accepts `models` and `provider` routing arguments that would pin this;
-exposing them on the CLI is not done, and until it is, the writeup states that the serving
-backend was not pinned rather than implying a clean model comparison.
+Inspect's provider accepts `models` and `provider` routing arguments that pin this, and
+`--model-arg KEY=JSON` passes them through. `provider={"order":[...],"allow_fallbacks":
+false}` is the pin that matters: an order preference alone still permits a mid-run reroute,
+which is the failure being excluded. A pinned run fails where an unpinned one degrades
+silently, which is the right way round for an instrument.
+
+**The resolved model args are recorded in the run header.** Pinning a backend without
+recording the pin leaves the run exactly as unattributable as an unpinned one, so the
+constraint travels with the labels. Credential-shaped keys are redacted, because the header
+is a shared artifact.
+
+Pinned or not, the choice is made once for the whole panel: a run pinned to one upstream
+against a run left to route freely is not a model comparison. An unpinned panel is legitimate
+and must be declared as such in the writeup.
 
 ### 5.3 Answer parser, as a scorer
 

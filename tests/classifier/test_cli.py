@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from h1.classifier.cli import main
+from h1.classifier.cli import main, parse_model_args
 
 _RECORD = {
     "record_type": "sample",
@@ -163,6 +163,60 @@ def test_the_label_file_is_still_written_when_the_run_is_rejected(tmp_path):
 
 def test_a_high_threshold_tolerates_the_failures(tmp_path):
     assert _run(tmp_path, "no tags at all", threshold=1.0) == 0
+
+
+def test_model_args_parse_as_json_with_a_string_fallback():
+    """The arguments worth passing are structured -- a dict and a list."""
+    parsed = parse_model_args(
+        [
+            'provider={"order":["Anthropic"],"allow_fallbacks":false}',
+            'models=["anthropic/claude-sonnet-5"]',
+            "some_flag=plain-string",
+        ]
+    )
+    assert parsed["provider"] == {"order": ["Anthropic"], "allow_fallbacks": False}
+    assert parsed["models"] == ["anthropic/claude-sonnet-5"]
+    assert parsed["some_flag"] == "plain-string"
+
+
+def test_a_model_arg_without_a_value_is_rejected():
+    with pytest.raises(ValueError, match="KEY=VALUE"):
+        parse_model_args(["provider"])
+
+
+def test_model_args_reach_the_header_so_a_pinned_backend_is_provable(tmp_path):
+    """Pinning routing you cannot later prove you pinned is not pinning.
+
+    OpenRouter picks an upstream per request, so `model_id` alone does not say
+    what served a run. The header has to carry the routing constraint or the
+    run is as unattributable as an unpinned one.
+    """
+    draw = _write_draw(tmp_path)
+    main(
+        _argv(tmp_path, draw)
+        + ["--model-arg", 'provider={"order":["Anthropic"],"allow_fallbacks":false}'],
+        model_args={"custom_outputs": _always("<answer>Learning</answer>")},
+    )
+    header = json.loads(
+        (tmp_path / "classifier_labels.jsonl").read_text(encoding="utf-8").splitlines()[0]
+    )
+    assert header["model_params"]["model_args"]["provider"] == {
+        "order": ["Anthropic"],
+        "allow_fallbacks": False,
+    }
+
+
+def test_credential_shaped_model_args_are_redacted_from_the_header(tmp_path):
+    """The header is a shared provenance artifact; an api_key must not ride in."""
+    draw = _write_draw(tmp_path)
+    main(
+        _argv(tmp_path, draw) + ["--model-arg", "api_key=sk-not-a-real-secret"],
+        model_args={"custom_outputs": _always("<answer>Learning</answer>")},
+    )
+    body = (tmp_path / "classifier_labels.jsonl").read_text(encoding="utf-8")
+    header = json.loads(body.splitlines()[0])
+    assert header["model_params"]["model_args"]["api_key"] == "<redacted>"
+    assert "sk-not-a-real-secret" not in body
 
 
 def test_refuses_to_overwrite(tmp_path):
