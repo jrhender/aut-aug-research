@@ -15,6 +15,12 @@ __pycache__/
 out/*
 !out/sample.jsonl
 !out/sample-superseded-296.jsonl
+# Inspect eval logs. `h1-classify --log-dir` defaults here, and a run's .eval
+# holds the full prompt and completion for all 296 conversations -- corpus
+# transcripts, not just labels. Untracked, it is one `git add -A` away from
+# being committed by accident.
+logs/
+
 .superpowers/
 .claude/settings.local.json
 .claude/worktrees/

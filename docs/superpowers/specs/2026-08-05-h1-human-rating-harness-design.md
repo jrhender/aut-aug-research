@@ -177,9 +177,12 @@ Each rater receives an independently shuffled permutation of the live batch, per
 | `samples` | immutable; loaded from the frozen `sample.jsonl` |
 | `assignments` | `rater_id`, `sample_id`, `display_order`, `phase` |
 | `judgments` | `rater_id`, `sample_id`, `phase`, `label`, `confidence`, `adequacy`, `note`, `unratable_reason`, `started_at`, `submitted_at`, `harness_version` |
-| `classifier_labels` | `sample_id`, `label`, `model_id`, `prompt_version`, `run_id` — empty until the classifier run exists |
+| `classifier_runs` | `run_id`, `model_id`, `prompt_version`, `renderer_version`, `draw_sha256`, `model_params`, `inspect_version`, `h1_version`, `imported_at` — one row per classifier run |
+| `classifier_labels` | `sample_id`, `run_id`, `label` — PK `(sample_id, run_id)`, `run_id` a foreign key into `classifier_runs`; empty until the classifier run exists |
 
 `label` and `confidence` are populated in phase 1; `adequacy` (boolean) in phase 2. Phase 2 records adequacy only and **no** confidence rating, keeping it faithful to AEI's Appendix C protocol. Phase 2 is gated on `classifier_labels` being populated for the live batch.
+
+**The classifier tables carry a run dimension** so several judge models can be stored and compared in one database — section 8.3 of the classifier spec (`2026-08-05-inspect-classifier-run-design.md`) has the reasoning. Phase 2 can only show one label, so the revealed run is named by `run_config['reveal_run_id']`, immutable once set, and the phase-2 gate is evaluated against that run alone. This supersedes the single-judge `classifier_labels` shape earlier drafts of this table described, where `sample_id` was the whole primary key.
 
 The live batch size is a harness startup flag, persisted in a `run_config` table alongside the `sample.jsonl` hash, so the batch in force at any judgment is recoverable from the database alone.
 
