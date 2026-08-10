@@ -12,6 +12,12 @@ dependencies = [
     "pyarrow>=18.0",
     "huggingface-hub>=0.26",
     "inspect-ai>=0.3.252",
+    # Inspect ships the OpenRouter provider but guards it behind the OpenAI
+    # client: `validate_openai_client("OpenRouter API")` raises PrerequisiteError
+    # without this. `h1-classify` runs with display="none", which swallows that
+    # error -- the run then exits 1 having printed nothing at all, so the
+    # dependency is declared here rather than left to be rediscovered.
+    "openai>=1.0",
 ]
 
 [project.scripts]
