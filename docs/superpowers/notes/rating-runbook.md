@@ -94,12 +94,14 @@ assigning `draw_order`. That matters if someone needs to re-derive a
 smaller sample from the frozen artifact for some other purpose — it is not
 an operational mechanism for growing a rating session already in progress.
 
-## Run a session
+## Run a session (phase 1, blind)
 
     H1_DB=out/ratings.sqlite UV_CACHE_DIR=.uv-cache uv run uvicorn h1.app:app --port 8000
 
 Rater A opens http://localhost:8000/rate/alice. Use the same rater id every
-session; progress resumes automatically.
+session; progress resumes automatically. Phase 2 is the same server on
+`/reveal/{rater_id}` — see "Phase 2 (reveal)" below; this section is phase 1
+and its `/rate/` path only.
 
 **H1 ships single-rater — `alice`, 296/296, blind phase complete.** Decided
 2026-08-10; see §7 of `h1-implementation-decisions.md` for what that costs. A
@@ -291,6 +293,27 @@ neither run produced a parse error.
 
 Opening `/reveal/...` before `reveal_run_id` is registered returns 409 naming
 the missing key rather than a blank panel.
+
+Running inside a sandbox needs the same two changes phase 1 does — bind with
+`--host 0.0.0.0` and have the host publish the port. See "Run a session"
+above; it is the same server, so if phase 1 was reachable, phase 2 is.
+
+### Correcting a phase-2 misclick
+
+Same shape as phase 1 and the same limitation: re-POSTing writes a second row,
+`latest_judgments` returns the newer one, and no GET route reaches an
+already-judged sample, so the correction goes straight to the server. The form
+fields differ — `adequacy`, never `label` or `confidence`:
+
+    curl -X POST http://localhost:8000/reveal/alice/SAMPLE_ID \
+      -d started_at=2026-08-10T00:00:00+00:00 \
+      -d adequacy=no \
+      -d 'note=revision: corrected misclick'
+
+`adequacy` must be exactly `yes` or `no`; anything else is a 422 rather than a
+silently dropped answer. Find the sample id the same way as in phase 1, adding
+`AND phase = 'reveal'` to the query. As in phase 1, a revision does not change
+the progress count or re-open the sample in the browser.
 
 ### Reading the result
 
