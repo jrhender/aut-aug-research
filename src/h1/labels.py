@@ -19,6 +19,11 @@ LABELS = PATTERNS + (NONE,)
 
 CONFIDENCES = ("low", "medium", "high")
 
+# Phase 2's answers. Two, and no confidence scale: Appendix C's protocol is a
+# yes/no adequacy check, and a third "unsure" option would be a different
+# instrument producing a number that no longer sits beside 90.7%.
+ADEQUACY = ("yes", "no")
+
 _AUTOMATION = frozenset({"Directive", "Feedback Loop"})
 _AUGMENTATION = frozenset({"Task Iteration", "Learning", "Validation"})
 

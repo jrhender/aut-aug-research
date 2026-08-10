@@ -48,7 +48,18 @@ def agreement_report(
       would turn None-calibration divergence into "cross-bucket"
       disagreement — the one number §6.2 means to be a genuine
       automation-versus-augmentation failure.
+
+    Blind-phase only. Phase 2 records `adequacy` and no label, so this
+    function's label filter would find nothing there and report "no shared
+    labelled samples" — true, and a misleading way to say "you want a
+    different function". Use `adequacy_report`.
     """
+    if phase != "blind":
+        raise ValueError(
+            f"agreement_report compares labels and the {phase!r} phase records "
+            "none. Phase 2 records adequacy; use adequacy_report."
+        )
+
     by_rater: dict[str, dict[str, dict]] = defaultdict(dict)
     for row in latest_judgments(conn):
         if row["phase"] == phase and row["label"]:
@@ -157,6 +168,12 @@ def _load(conn: sqlite3.Connection, source: Source) -> tuple[dict, dict]:
             raise ValueError(
                 f"rater {source.id!r} has no labelled judgments in the "
                 f"{source.phase!r} phase"
+                + (
+                    " — phase 2 records adequacy and no label, so it has no "
+                    "labels to compare; use adequacy_report"
+                    if source.phase == "reveal"
+                    else ""
+                )
             )
         return (
             {sid: row["label"] for sid, row in rows.items()},
@@ -378,4 +395,110 @@ def comparison_report(
             c: by_conf_hits[c] / by_conf_total[c] for c in by_conf_total
         },
         "n_excluded_by_restriction": excluded,
+    }
+
+
+def adequacy_report(
+    conn: sqlite3.Connection, rater_id: str, run_id: str | None = None
+) -> dict:
+    """Phase 2: how often the revealed label was judged the best categorization.
+
+    This is the figure that sits beside AEI's 90.7%, and spec §5.2's point is
+    that it is *not* the blind agreement rate. Adequacy asks whether a label is
+    defensible; blind agreement asks whether the rater would have chosen it
+    unprompted. ``permissiveness_gap`` is the difference over the same items,
+    which is how much of a published adequacy figure is attributable to the
+    protocol rather than to the classifier.
+
+    Two denominators again, for the reason §1 of the harness spec gives:
+    Appendix C's validation names only the five patterns, so
+    ``adequacy_rate_five_pattern`` excludes items the classifier called `None`
+    while ``adequacy_rate`` keeps them. `None` items are revealed and asked
+    about (classifier spec §8.7); the filter is applied here, at analysis time.
+    """
+    run_id = run_id or conn.execute(
+        "SELECT value FROM run_config WHERE key = 'reveal_run_id'"
+    ).fetchone()[0]
+
+    classifier = dict(
+        conn.execute(
+            "SELECT sample_id, label FROM classifier_labels WHERE run_id = ?",
+            (run_id,),
+        )
+    )
+    rows = latest_judgments(conn)
+    judged = {
+        row["sample_id"]: row
+        for row in rows
+        if row["rater_id"] == rater_id
+        and row["phase"] == "reveal"
+        and row["adequacy"] is not None
+    }
+    if not judged:
+        raise ValueError(f"rater {rater_id!r} has no phase-2 judgments")
+
+    blind = {
+        row["sample_id"]: row["label"]
+        for row in rows
+        if row["rater_id"] == rater_id and row["phase"] == "blind" and row["label"]
+    }
+    turns = dict(conn.execute("SELECT sample_id, n_turns FROM samples"))
+    assigned = conn.execute(
+        "SELECT count(*) FROM assignments WHERE rater_id = ? AND phase = 'reveal'",
+        (rater_id,),
+    ).fetchone()[0]
+
+    items = sorted(judged)
+    adequate = {s: bool(judged[s]["adequacy"]) for s in items}
+
+    def rate(subset):
+        subset = [s for s in subset if s in adequate]
+        return (sum(adequate[s] for s in subset) / len(subset)) if subset else None
+
+    five = [s for s in items if classifier.get(s) in PATTERNS]
+
+    by_label: dict[str, dict] = {}
+    for label in sorted({classifier[s] for s in items if s in classifier}):
+        subset = [s for s in items if classifier.get(s) == label]
+        by_label[label] = {"n": len(subset), "adequacy_rate": rate(subset)}
+
+    by_turns: dict[str, dict] = {}
+    for key in sorted({_turn_bucket(turns[s]) for s in items}):
+        subset = [s for s in items if _turn_bucket(turns[s]) == key]
+        by_turns[key] = {"n": len(subset), "adequacy_rate": rate(subset)}
+
+    # The protocol comparison: items this rater also judged blind, split by
+    # whether their blind label matched the label they were later shown.
+    both = [s for s in items if s in blind and s in classifier]
+    concordant = [s for s in both if blind[s] == classifier[s]]
+    discordant = [s for s in both if blind[s] != classifier[s]]
+    blind_agreement = (len(concordant) / len(both)) if both else None
+    adequacy_over_both = rate(both)
+
+    return {
+        "rater_id": rater_id,
+        "run_id": run_id,
+        "draw_size": conn.execute("SELECT count(*) FROM samples").fetchone()[0],
+        # The phase-2 denominator: the draw minus what the revealed run failed
+        # to parse, since those samples are never assigned (spec §8's gate).
+        "n_assigned": assigned,
+        "n_judged": len(items),
+        "adequacy_rate": rate(items),
+        "n_five_pattern": len(five),
+        "adequacy_rate_five_pattern": rate(five),
+        "by_classifier_label": by_label,
+        "by_turns": by_turns,
+        # -- adequacy against the same rater's blind judgment
+        "n_blind_and_reveal": len(both),
+        "blind_agreement": blind_agreement,
+        "adequacy_over_same_items": adequacy_over_both,
+        "permissiveness_gap": (
+            adequacy_over_both - blind_agreement
+            if both and adequacy_over_both is not None
+            else None
+        ),
+        "n_concordant": len(concordant),
+        "adequacy_when_blind_agreed": rate(concordant),
+        "n_discordant": len(discordant),
+        "adequacy_when_blind_differed": rate(discordant),
     }

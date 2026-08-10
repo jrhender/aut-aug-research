@@ -271,11 +271,54 @@ reported as `none_none`, `none_vs_pattern` and the per-rater `none_rate`.
 Do not compare `binary_agreement` against `raw_agreement` as if they shared a
 denominator; they do not.
 
-## Phase 2 (reveal) — not yet built
+## Phase 2 (reveal)
 
-Requires the classifier run to populate `classifier_labels` first. See spec §7.
+    H1_DB=out/ratings.sqlite UV_CACHE_DIR=.uv-cache uv run uvicorn h1.app:app --port 8000
 
-The store is loaded and pre-registered as of 2026-08-10:
+Rater A opens http://localhost:8000/**reveal**/alice — a different path from
+phase 1, same server. The screen shows the transcript, the revealed run's label
+for that conversation, and one question: *"Does this label represent the best
+categorization for this conversation?"* Yes or no, an optional note, and no
+confidence scale — Appendix C's protocol is a yes/no adequacy check, and adding
+a third answer would produce a number that no longer sits beside 90.7%.
+
+Assignments are created on first request, in an order seeded on
+`{rater}:{phase}` and therefore different from the blind order (verified: zero
+positional overlap across all 296). **Only samples the revealed run labelled
+are assigned**, so a parse failure drops out of phase 2 entirely rather than
+being served as a question with no answer; here that excludes nothing, since
+neither run produced a parse error.
+
+Opening `/reveal/...` before `reveal_run_id` is registered returns 409 naming
+the missing key rather than a blank panel.
+
+### Reading the result
+
+    UV_CACHE_DIR=.uv-cache uv run python -c "
+    import json
+    from h1.analysis import adequacy_report
+    from h1.db import connect
+
+    report = adequacy_report(connect('out/ratings.sqlite'), 'alice')
+    print(json.dumps(report, indent=2))
+    open('out/adequacy.json', 'w').write(json.dumps(report, indent=2) + '\n')
+    "
+
+`adequacy_rate` is over everything judged; `adequacy_rate_five_pattern`
+excludes items the classifier called `None`, because Appendix C's validation
+names only the five patterns. The `None` items are still *asked* about — the
+filter belongs at analysis time, not at serving time (classifier spec §8.7).
+
+`permissiveness_gap` is the number spec §5.2 is really after: adequacy minus
+blind agreement over the same items. It is how much of a published adequacy
+figure comes from the protocol being permissive rather than the classifier
+being right, and `adequacy_when_blind_differed` is where that gap lives — items
+the rater would not have chosen but accepts as defensible once shown.
+
+`agreement_report` and `comparison_report` both refuse a reveal-phase call by
+name: phase 2 records no labels, so there is nothing for them to compare.
+
+### The store, as of 2026-08-10
 
 | | |
 | :-- | :-- |
@@ -284,10 +327,12 @@ The store is loaded and pre-registered as of 2026-08-10:
 | `run_config['reveal_run_id']` | `XJD4hcudThF7XaRDExMiAj` — **immutable, already written** |
 | phase-2 denominator | 296, the whole draw |
 
-What remains is the phase-2 route itself. `app.py` hardcodes `'blind'` in all
-three places it names a phase, no `('reveal', 'alice')` assignments exist, and
-`agreement_report` filters on a non-null `label` so it returns nothing for a
-reveal-phase call. The reveal screen must show `alice` the label from
-`reveal_run_id` **only** — terra's labels are in the same table and must not
-reach the wire, which is what `test_blind_screen_never_leaks_the_classifier_label`
-already asserts for phase 1 across every stored run.
+What remains is the sitting itself: nobody has answered a phase-2 question yet,
+so `assignments` still holds only the 296 blind rows. They are created the
+first time `/reveal/alice` is opened.
+
+Terra's labels live in the same table and must never reach a phase-2 page.
+`revealed_label` resolves `reveal_run_id` inside its own statement, so no code
+path can ask it for another run's label, and the page emits exactly one
+`data-classifier-label` — asserted per request against a fixture where the two
+stored judges disagree on every sample.

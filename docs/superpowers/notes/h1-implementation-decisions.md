@@ -81,12 +81,11 @@ Also fixed, against the plan's own text:
    either because `ensure_assignments` short-circuits for a rater who already has assignments, so
    newly loaded samples are never shown. The `draw_order` nesting property is still real at the
    *sampling* level. Mitigated by rating all 296 in one batch.
-2. **Phase 2 (reveal) is not built** and depends on the deferred classifier run (spec §7). The
-   schema, assignments, judgments and analysis all carry a `phase` column and the seams were
-   verified to hold, but no test exercises the phase dimension, and `agreement_report` currently
-   filters on a non-null `label`, so it would return nothing for a reveal-phase call that records
-   only `adequacy`. See also `.claude/worktrees/inspect-mode-classifier/` for a pre-existing
-   classifier-run design that should be reconciled before phase 2 is built.
+2. ~~**Phase 2 (reveal) is not built**~~ — **built 2026-08-10.** `/reveal/{rater_id}`, assigned
+   only over samples the revealed run labelled, one label per page, adequacy recorded as a
+   yes/no with no confidence scale. The phase dimension is now exercised by tests, and both
+   `agreement_report` and `comparison_report` refuse a reveal-phase call by name instead of
+   returning nothing. The sitting has not been run: no phase-2 judgments exist yet.
 3. **A rater cannot correct a misclick through the UI.** Revisions are supported by the write path
    and resolved correctly by analysis, but no route reaches an already-judged sample. The runbook
    documents a manual recipe.

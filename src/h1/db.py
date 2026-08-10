@@ -223,11 +223,36 @@ def set_reveal_run(conn: sqlite3.Connection, run_id: str) -> str:
     return run_id
 
 
+def revealed_label(conn: sqlite3.Connection, sample_id: str) -> str | None:
+    """The revealed run's label for this sample, or None if it has none.
+
+    The `run_id` is resolved inside the statement rather than by the caller so
+    that there is no code path through which a phase-2 screen can obtain some
+    other stored judge's label: the query cannot express it.
+    """
+    row = conn.execute(
+        "SELECT label FROM classifier_labels WHERE sample_id = ? AND run_id ="
+        " (SELECT value FROM run_config WHERE key = 'reveal_run_id')",
+        (sample_id,),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def ensure_assignments(conn: sqlite3.Connection, rater_id: str, phase: str) -> None:
     """Create this rater's shuffled order for the phase, once.
 
     The permutation is seeded per rater and phase so it is reproducible, and
-    persisted so it survives restarts.
+    persisted so it survives restarts. Seeding on the phase as well as the
+    rater is what gives sitting two a different order from sitting one, which
+    spec §5.2 asks for against the re-read cost.
+
+    **Phase 2 is assigned only over samples the revealed run labelled.** The
+    §8 gate — refuse phase 2 for any sample lacking a row — is a property of
+    the assignment set rather than a check at serving time, so a sample the
+    revealed run failed to parse is never shown, and `progress` and the
+    phase-2 denominator agree with each other by construction. A sample four
+    other judges labelled is still excluded: the gate is evaluated against the
+    revealed run alone.
     """
     existing = conn.execute(
         "SELECT count(*) FROM assignments WHERE rater_id = ? AND phase = ?",
@@ -236,9 +261,32 @@ def ensure_assignments(conn: sqlite3.Connection, rater_id: str, phase: str) -> N
     if existing:
         return
 
-    sample_ids = [
-        r[0] for r in conn.execute("SELECT sample_id FROM samples ORDER BY draw_order")
-    ]
+    if phase == "reveal":
+        run_id = reveal_run_id(conn)
+        if run_id is None:
+            raise ValueError(
+                "run_config['reveal_run_id'] is not set, so there is no label "
+                "to reveal; register the run first "
+                "(h1-import-labels --set-reveal-run RUN_ID)"
+            )
+        sample_ids = [
+            r[0]
+            for r in conn.execute(
+                "SELECT s.sample_id FROM samples s"
+                " JOIN classifier_labels l ON l.sample_id = s.sample_id"
+                " WHERE l.run_id = ? ORDER BY s.draw_order",
+                (run_id,),
+            )
+        ]
+        if not sample_ids:
+            raise ValueError(
+                f"the revealed run {run_id!r} has no labels in this store"
+            )
+    else:
+        sample_ids = [
+            r[0]
+            for r in conn.execute("SELECT sample_id FROM samples ORDER BY draw_order")
+        ]
     rng = random.Random(f"{rater_id}:{phase}")
     rng.shuffle(sample_ids)
     conn.executemany(

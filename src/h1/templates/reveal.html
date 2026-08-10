@@ -1,0 +1,72 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>H1 reveal — {{ rater_id }}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main>
+  <section id="transcript">
+    <p class="meta">{{ n_turns }} turns</p>
+    {% for turn in turns %}
+      <article class="turn {{ turn.role }}">
+        <h4>{{ turn.role }}</h4>
+        {{ turn.html | safe }}
+      </article>
+    {% endfor %}
+  </section>
+
+  <aside id="decision">
+    <p class="progress">{{ judged }} / {{ total }}</p>
+    <form method="post" action="/reveal/{{ rater_id }}/{{ sample_id }}">
+      <input type="hidden" name="sample_id" value="{{ sample_id }}">
+      <input type="hidden" name="started_at" value="{{ started_at }}">
+
+      <section class="instructions">
+        {% for line in rating_instructions %}
+          <p>{{ line }}</p>
+        {% endfor %}
+      </section>
+
+      {# The single label under judgment. `data-classifier-label` is the one
+         place a classifier label is emitted, so a test can assert there is
+         exactly one of them and that it is the revealed run's. #}
+      <fieldset class="classifier">
+        <legend>The classifier's label</legend>
+        <p class="classifier-label" data-classifier-label="{{ classifier_label }}">
+          <strong>{{ classifier_label }}</strong>
+        </p>
+        <p class="classifier-definition">
+          {% if classifier_label_definition %}
+            {{ classifier_label_definition }}
+          {% else %}
+            {{ none_guidance }}
+          {% endif %}
+        </p>
+      </fieldset>
+
+      <fieldset>
+        <legend>{{ adequacy_question }}</legend>
+        <label><input type="radio" name="adequacy" value="yes" required> Yes</label>
+        <label><input type="radio" name="adequacy" value="no" required> No</label>
+      </fieldset>
+
+      <label>Note (optional)<textarea name="note" rows="2"></textarea></label>
+      <button type="submit">Submit</button>
+    </form>
+
+    {# The full definitions, so "best" is judged against the same wording the
+       classifier received rather than against recall of it. Reference only:
+       no input in this panel, so nothing here is an answer. #}
+    <details class="reference">
+      <summary>Pattern definitions</summary>
+      {% for name, definition in pattern_definitions.items() %}
+        <p><strong>{{ name }}</strong> — {{ definition }}</p>
+      {% endfor %}
+      <p><strong>{{ none_label }}</strong> — {{ none_guidance }}</p>
+    </details>
+  </aside>
+</main>
+</body>
+</html>

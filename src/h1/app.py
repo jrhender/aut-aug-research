@@ -12,8 +12,8 @@ from fastapi.templating import Jinja2Templates
 from markdown_it import MarkdownIt
 
 import h1
-from h1.db import connect, ensure_assignments, next_sample, progress
-from h1.labels import CONFIDENCES, LABELS, NONE, PATTERNS
+from h1.db import connect, ensure_assignments, next_sample, progress, revealed_label
+from h1.labels import ADEQUACY, CONFIDENCES, LABELS, NONE, PATTERNS
 
 _HERE = Path(__file__).parent
 # The "commonmark" preset sets html=True, which passes raw HTML through
@@ -56,6 +56,18 @@ RATING_INSTRUCTIONS = (
     "representative of the user's response.",
     "If multiple patterns are present, select the one that is most appears "
     "most frequently.",
+)
+
+# Phase 2's question, worded from Appendix C's own description of the protocol
+# AEI ran: raters assessed "whether the label assigned by our framework
+# (Directive, Feedback Loop, Validation, Task Iteration, or Learning)
+# represents the best categorization for each conversation". The clause
+# "represents the best categorization" is theirs and is what makes the
+# resulting number comparable to their 90.7%; a paraphrase like "is this label
+# correct?" is a stricter question and would depress the figure for reasons
+# that have nothing to do with the classifier. Pinned by test.
+ADEQUACY_QUESTION = (
+    "Does this label represent the best categorization for this conversation?"
 )
 
 PATTERN_DEFINITIONS = {
@@ -180,6 +192,95 @@ def create_app(db_path) -> FastAPI:
         )
         conn.commit()
         return RedirectResponse(f"/rate/{rater_id}", status_code=303)
+
+    @app.get("/reveal/{rater_id}")
+    def show_reveal(request: Request, rater_id: str):
+        conn = connect(app.state.db_path)
+        try:
+            ensure_assignments(conn, rater_id, "reveal")
+        except ValueError as error:
+            # The phase-2 gate, surfaced rather than swallowed: a reveal
+            # sitting opened before the labels are registered must say why.
+            raise HTTPException(409, str(error)) from error
+        row = next_sample(conn, rater_id, "reveal")
+        judged, total = progress(conn, rater_id, "reveal")
+        if row is None:
+            return templates.TemplateResponse(
+                request, "done.html", {"rater_id": rater_id, "total": total}
+            )
+
+        label = revealed_label(conn, row["sample_id"])
+        if label is None:
+            # Unreachable: reveal assignments exist only for labelled samples.
+            # Loud rather than a blank panel, because the rater would
+            # otherwise be asked whether nothing was the best categorization.
+            raise HTTPException(
+                500, f"no revealed label for assigned sample {row['sample_id']!r}"
+            )
+
+        return templates.TemplateResponse(
+            request,
+            "reveal.html",
+            {
+                "rater_id": rater_id,
+                "sample_id": row["sample_id"],
+                "turns": _render_turns(row["conversation_json"]),
+                "n_turns": row["n_turns"],
+                # Exactly one label reaches the template. Other stored runs
+                # are not fetched, so there is nothing here to leak.
+                "classifier_label": label,
+                "classifier_label_definition": PATTERN_DEFINITIONS.get(label),
+                "adequacy_question": ADEQUACY_QUESTION,
+                "pattern_definitions": PATTERN_DEFINITIONS,
+                "none_label": NONE,
+                "none_guidance": NONE_GUIDANCE,
+                "rating_instructions": RATING_INSTRUCTIONS,
+                "judged": judged,
+                "total": total,
+                "started_at": datetime.now(UTC).isoformat(),
+            },
+        )
+
+    @app.post("/reveal/{rater_id}/{sample_id}")
+    def submit_reveal(
+        rater_id: str,
+        sample_id: str,
+        started_at: str = Form(...),
+        adequacy: str | None = Form(None),
+        note: str = Form(""),
+    ):
+        conn = connect(app.state.db_path)
+        assigned = conn.execute(
+            "SELECT 1 FROM assignments"
+            " WHERE rater_id = ? AND sample_id = ? AND phase = 'reveal'",
+            (rater_id, sample_id),
+        ).fetchone()
+        if assigned is None:
+            raise HTTPException(404, f"not assigned to {rater_id!r}: {sample_id!r}")
+
+        if adequacy not in ADEQUACY:
+            raise HTTPException(422, f"not a permitted adequacy answer: {adequacy!r}")
+
+        # Phase 2 records adequacy and no confidence, keeping it faithful to
+        # Appendix C (spec §5.7). `label` stays NULL: the label on this row
+        # would be the classifier's, not the rater's, and a phase-2 row with a
+        # label is indistinguishable from a blind judgment to every reader.
+        conn.execute(
+            "INSERT INTO judgments (rater_id, sample_id, phase, adequacy, note,"
+            " started_at, submitted_at, harness_version)"
+            " VALUES (?, ?, 'reveal', ?, ?, ?, ?, ?)",
+            (
+                rater_id,
+                sample_id,
+                int(adequacy == "yes"),
+                note,
+                started_at,
+                datetime.now(UTC).isoformat(),
+                h1.__version__,
+            ),
+        )
+        conn.commit()
+        return RedirectResponse(f"/reveal/{rater_id}", status_code=303)
 
     return app
 
