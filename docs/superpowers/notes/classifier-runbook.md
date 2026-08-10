@@ -234,10 +234,22 @@ a sweep while the others pass. That is the guard working — but note the runs a
 then not equally powered, and the samples the weak judge lost are plausibly the
 hard ones.
 
-## Before importing into ratings.sqlite
+## Importing into ratings.sqlite
 
-The importer is not built yet. When it is, five rules from the classifier spec
-section 8 apply:
+    uv run h1-import-labels --dry-run out/classifier_labels__*.jsonl
+    uv run h1-import-labels out/classifier_labels__*.jsonl
+    uv run h1-import-labels --set-reveal-run <RUN_ID>
+
+`--db` defaults to `out/ratings.sqlite`. A dry run makes every check and writes
+nothing; a refusal exits 1 with the reason on stderr and leaves the store
+untouched, because the whole import is one transaction.
+
+Registering the revealed run is a separate command from importing, on purpose:
+storing every judge is routine, and naming the one a rater will see cannot be
+taken back. Both H1 runs were imported on 2026-08-10 and `reveal_run_id` is
+`XJD4hcudThF7XaRDExMiAj` (luna-pro) — attempting to change it now raises.
+
+The importer enforces five rules from classifier spec section 8:
 
 1. **Skip `parse_error` rows.** `classifier_labels.label` is `NOT NULL` and the
    reveal screen renders whatever it finds; asking a rater whether

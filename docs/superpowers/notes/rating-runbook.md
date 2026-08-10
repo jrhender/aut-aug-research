@@ -223,9 +223,19 @@ denominator; they do not.
 
 Requires the classifier run to populate `classifier_labels` first. See spec §7.
 
-The store itself is ready: as of 2026-08-10 `classifier_labels` is the
-multi-judge `(sample_id, run_id)` shape with its foreign key into
-`classifier_runs`, and the blind phase is complete, so classifier spec §8.4's
-"import after the blind phase" condition is already satisfied. Still missing
-are the importer, `run_config['reveal_run_id']`, and the phase-2 route —
-`app.py` hardcodes `'blind'` in all three places it names a phase.
+The store is loaded and pre-registered as of 2026-08-10:
+
+| | |
+| :-- | :-- |
+| `classifier_labels` | 592 rows — 296 per judge, no parse errors either side |
+| `classifier_runs` | `XJD4hcudThF7XaRDExMiAj` (luna-pro), `CH4BVSp426u4SVbkKXVJWb` (terra) |
+| `run_config['reveal_run_id']` | `XJD4hcudThF7XaRDExMiAj` — **immutable, already written** |
+| phase-2 denominator | 296, the whole draw |
+
+What remains is the phase-2 route itself. `app.py` hardcodes `'blind'` in all
+three places it names a phase, no `('reveal', 'alice')` assignments exist, and
+`agreement_report` filters on a non-null `label` so it returns nothing for a
+reveal-phase call. The reveal screen must show `alice` the label from
+`reveal_run_id` **only** — terra's labels are in the same table and must not
+reach the wire, which is what `test_blind_screen_never_leaks_the_classifier_label`
+already asserts for phase 1 across every stored run.

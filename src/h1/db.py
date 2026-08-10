@@ -175,6 +175,54 @@ def load_sample(conn: sqlite3.Connection, sample_path: Path, batch_size: int) ->
     return header
 
 
+def reveal_run_id(conn: sqlite3.Connection) -> str | None:
+    """The run phase 2 reveals, or None if no choice has been registered."""
+    row = conn.execute(
+        "SELECT value FROM run_config WHERE key = 'reveal_run_id'"
+    ).fetchone()
+    return row[0] if row else None
+
+
+def set_reveal_run(conn: sqlite3.Connection, run_id: str) -> str:
+    """Register which classifier run phase 2 reveals. Immutable once set.
+
+    Phase 2 shows the rater one label, so exactly one run backs a reveal
+    sitting, and *which* one is a pre-registration decision rather than a
+    configuration value. Choosing after seeing the labels would let the
+    comparator be selected for a favourable adequacy number -- with several
+    judges stored, that is a several-way garden of forking paths. Taking the
+    choice off the table is the whole point, so a conflicting value is refused
+    the way `load_sample` refuses a second draw, and re-registering the same
+    run is a no-op rather than an error.
+
+    The run must already be imported: `reveal_run_id` naming a run with no
+    labels would fail every phase-2 gate at rating time, which is a discovery
+    to make here and not with a rater waiting.
+    """
+    if not conn.execute(
+        "SELECT 1 FROM classifier_runs WHERE run_id = ?", (run_id,)
+    ).fetchone():
+        raise ValueError(
+            f"no classifier run {run_id!r} in this store; import its labels "
+            "before registering it as the revealed run"
+        )
+
+    current = reveal_run_id(conn)
+    if current is not None and current != run_id:
+        raise ValueError(
+            f"reveal_run_id is already {current!r} and is immutable; it is a "
+            "pre-registration commitment, not a setting. Use a new database if "
+            "the study is being re-run."
+        )
+    if current is None:
+        conn.execute(
+            "INSERT INTO run_config (key, value) VALUES ('reveal_run_id', ?)",
+            (run_id,),
+        )
+        conn.commit()
+    return run_id
+
+
 def ensure_assignments(conn: sqlite3.Connection, rater_id: str, phase: str) -> None:
     """Create this rater's shuffled order for the phase, once.
 
