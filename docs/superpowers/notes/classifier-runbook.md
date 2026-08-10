@@ -2,6 +2,13 @@
 
 Produces a `classifier_labels` file for the reveal phase (harness spec §5.2).
 
+**The H1 runs have been performed.** Two judges over the frozen draw on
+2026-08-10, zero parse errors each; `2026-08-10-ai-judge-run-handoff.md` records
+the run ids, the artifacts, and the pre-registered choice of which one backs the
+reveal. This runbook is now for a *further* run — a new judge, or a re-run of a
+lost artifact — and the pre-registration warnings below apply with more force,
+not less, because the existing judges' labels can already be seen.
+
 Every command below is prefixed `uv run`: `h1-classify` is a console script of
 this project, not something on your PATH. `uv run` also resolves the
 environment first, so it works from a clean checkout.
@@ -96,6 +103,16 @@ uv run h1-classify \
 Model ids are `openrouter/<vendor>/<model>`. Inspect 0.3.252 ships the
 provider; `openrouter.ai` must be allowed by the network policy.
 
+**Shipping the provider is not the same as it working.** Inspect gates
+OpenRouter behind `validate_openai_client("OpenRouter API")`, so without the
+`openai` package the provider is inert — and it fails in the worst way
+available: the `PrerequisiteError` is raised inside `inspect_ai.eval`, which
+`cli.py` calls with `display="none"`, so the process exits 1 having printed
+nothing on either stream. `openai>=1.0` is a declared dependency as of
+2026-08-10, so `uv sync` covers it. If `h1-classify` ever exits non-zero and
+silent, suspect a swallowed `PrerequisiteError` before anything else and re-run
+outside `display="none"` to see it.
+
 296 samples, each producing a `<thinking>` block. Inspect parallelizes.
 Eval logs land in `logs/` unless `--log-dir` says otherwise; they are
 gitignored, because a `.eval` holds the full prompt and completion for every
@@ -157,6 +174,13 @@ uv run h1-classify \
     --model openrouter/anthropic/claude-sonnet-5 \
     --model-arg 'provider={"order":["Anthropic"],"allow_fallbacks":false}'
 ```
+
+**`order` names the upstream, so it is vendor-specific — copying this example
+across vendors pins nothing.** For `openrouter/openai/gpt-5.6-*` the upstreams
+are OpenAI, Azure and (for terra) Amazon Bedrock, so the equivalent is
+`provider={"order":["OpenAI"],"allow_fallbacks":false}`, which is what both
+runs of 2026-08-10 used. An `order` naming a vendor that does not serve the
+model leaves `allow_fallbacks: false` to fail the run rather than pin it.
 
 `allow_fallbacks: false` is the load-bearing half. Without it OpenRouter may
 reroute mid-run when the preferred upstream is busy, which is the failure this
