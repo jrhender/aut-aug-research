@@ -195,6 +195,58 @@ named deliverables.
     write_inspect_dataset(conn, 'out/inspect_dataset_alice.jsonl', rater_id='alice')
     "
 
+## Judge-vs-rater comparison (spec §6.3)
+
+`comparison_report` compares any two *label sources* — a rater in a phase, or
+a classifier run — so judge-vs-rater, judge-vs-judge and rater-vs-rater are one
+function. It only makes sense once labels are imported and `reveal_run_id` is
+registered; running it before that would let the revealed run be picked on the
+comparison, which is what the pre-registration exists to prevent.
+
+    UV_CACHE_DIR=.uv-cache uv run python -c "
+    import json
+    from h1.analysis import comparison_report, judge, rater
+    from h1.db import connect, reveal_run_id
+
+    conn = connect('out/ratings.sqlite')
+    reports = {
+        'revealed_judge_vs_alice': comparison_report(
+            conn, judge(reveal_run_id(conn)), rater('alice')),
+        'sensitivity_judge_vs_alice': comparison_report(
+            conn, judge('CH4BVSp426u4SVbkKXVJWb'), rater('alice')),
+        'judge_vs_judge': comparison_report(
+            conn, judge(reveal_run_id(conn)), judge('CH4BVSp426u4SVbkKXVJWb')),
+    }
+    open('out/comparison.json', 'w').write(json.dumps(reports, indent=2) + '\n')
+    "
+
+**Two denominators, and they are not interchangeable.** `agreement_full` is
+over every shared labelled item, `None` included — the honest measure against
+an unfiltered corpus. `agreement_five_pattern` is restricted to items where
+*both* sources returned one of the five patterns (`n_five_pattern`), which is
+the AEI-faithful figure and the higher of the two. `binary_agreement` collapses
+that same subset to automation/augmentation, so it shares a denominator with
+`agreement_five_pattern` and **not** with `agreement_full`. Reporting only the
+faithful one flatters the classifier; reporting only the full one compares
+unlike things. The gap between them is mostly `None` calibration, which
+`none_concordance` breaks out over the items either source called `None`.
+
+`comparability_warnings` is empty or it is load-bearing: it fires when two runs
+differ on `prompt_version`, `renderer_version` or `draw_sha256`, where a
+difference reads as a model effect while being nothing of the sort (classifier
+spec §8.6).
+
+Spec §6.3 also asks for a sensitivity restricted to items where both raters
+concur. `concurring_samples(conn, 'alice', 'bob')` produces that set for
+`only_samples=`; it is unavailable single-rater and refuses rather than
+returning an empty set.
+
+**None of these is the adequacy number.** Phase 2 asks whether a label is the
+*best* categorization, which is a different and more permissive question than
+blind agreement, and it is the phase-2 figure that compares to AEI's 90.7%.
+
+## Inter-rater agreement
+
 **There is no agreement report.** `agreement_report` compares two raters and
 this study has one, so it raises `ValueError: the two raters share no labelled
 samples` for any pair involving `bob`. Everything in spec §6.2 — Cohen's κ, the
