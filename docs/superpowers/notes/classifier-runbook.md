@@ -223,8 +223,14 @@ section 8 apply:
    denominator.
 2. **Import after the blind phase finishes.** Blinding makes a mid-phase import
    safe and is tested, but there is no gain in spending that guarantee.
+   Already satisfied: the blind phase completed 2026-08-09 and H1 ships
+   single-rater (`h1-implementation-decisions.md` §7).
 3. **Many runs per database, one revealed.** `classifier_labels` is keyed
-   `(sample_id, run_id)`, so every judge model can be stored. Phase 2 shows one
+   `(sample_id, run_id)`, so every judge model can be stored. `out/ratings.sqlite`
+   was rebuilt to that shape on 2026-08-10 — it had been created from a checkout
+   predating the change, and `CREATE TABLE IF NOT EXISTS` does not migrate. Any
+   *other* store, including a copy taken before that date, still needs
+   `scripts/prepare_reveal_store.py` run against it first. Phase 2 shows one
    label, and which run that is goes in `run_config['reveal_run_id']`, immutable
    once set. It is a pre-registration decision, fixed before rating: choosing
    after seeing the labels lets the comparator be picked for a favourable

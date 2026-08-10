@@ -44,6 +44,8 @@ GWAs rather than the assumed ~40. No stratum fell short, so the no-backfill rule
 | 4 | Rate all 296 as a single batch | See §5 — the spec's incremental-batch workflow is not implemented. |
 | 5 | Commit the frozen draw to git | `header.drawn_at` embeds wall-clock time, so a same-seed re-run reproduces the records but **not** the published SHA. An untracked file plus a hash in a note is not a durable pre-registration anchor. |
 | 6 | Discard the first 22 judgments and restart the blind phase | They were made before two instrument fixes (§4); 11 of the 22 were materially affected. Preserved at `out/ratings-superseded-pre-instrument-fix.sqlite`. |
+| 7 | **H1 ships single-rater: `alice` only** | Decided 2026-08-10, after `alice` completed all 296 blind judgments and no second rater had begun. Spec §11 says "two raters, same local machine"; that is now a deviation, not a plan. See §7 below for what it costs. |
+| 8 | Rebuild `classifier_labels` in the live store before the first import | The store predated the classifier spec's §8.3 schema change and `CREATE TABLE IF NOT EXISTS` never migrated it. Free while the table was empty; a migration over real labels once a run lands. See §8 below. |
 
 ## 4. Defects found in the plan itself
 
@@ -88,9 +90,12 @@ Also fixed, against the plan's own text:
 3. **A rater cannot correct a misclick through the UI.** Revisions are supported by the write path
    and resolved correctly by analysis, but no route reaches an already-judged sample. The runbook
    documents a manual recipe.
-4. **Two raters, one of whom is the proposal's author** (spec §10). Independence is procedural.
+4. **One rater, who is the proposal's author** (decision 7; spec §10 anticipated two). Spec §10
+   called independence "procedural, not structural" when there were two raters; with one there is
+   no independence of any kind, and no inter-rater number to check the labels against. §7 below
+   states the full cost.
 5. **`agreement_report`'s `none_rate` is computed over the co-rated set**, not each rater's total
-   judgments.
+   judgments. Moot while the study is single-rater — the function cannot be called at all.
 6. The end-to-end test stubs pass 2 of the sampler, which needs the real parquet.
 
 ## 6. Verification performed
@@ -110,3 +115,55 @@ Also fixed, against the plan's own text:
   wrong pooled-marginal variant.
 - The dedupe refactor was proven behaviour-preserving by re-running the sampler to a scratch path
   and comparing all 296 records byte-for-byte.
+
+## 7. H1 ships single-rater
+
+**Decided 2026-08-10.** `alice` completed all 296 blind judgments (last submitted
+2026-08-09T15:25Z); no second rater ever started. The study proceeds on that one rater's labels,
+and the spec's two-rater design (§11 "Raters: two, same local machine") is a deviation to be
+stated in the writeup, not an outstanding task.
+
+**What this deletes.** The whole of spec §6.2 — raw 6-way agreement, Cohen's κ, agreement on the
+automation/augmentation binary, the within-bucket versus cross-bucket split, per-rater `None`
+rate, and agreement conditioned on confidence. `agreement_report` is unreachable: it raises
+`ValueError("the two raters share no labelled samples")` for any pair involving a rater with no
+judgments. §6.3's concurrence sensitivity — classifier agreement restricted to items where both
+raters concur — goes with it.
+
+**What survives.** The reveal phase's adequacy number, which is the figure comparable to AEI's
+90.7% and the reason the protocol has a phase 2 at all; both §6.1 deliverables (`ratings.csv`,
+`inspect_dataset.jsonl`); and judge-versus-judge agreement, which needs no human time.
+
+**The cost to the H1 claim, stated plainly.** With one rater there is no human ceiling. When the
+classifier disagrees with `alice`, nothing in the data distinguishes "the classifier is wrong"
+from "this conversation is genuinely ambiguous and two humans would have split on it too" — and
+the κ that would have bounded that is precisely the number being given up. The single rater is
+also the proposal's author, so spec §10's "independence is procedural, not structural" understates
+it: there is no independence at all. Both belong in the limitations section.
+
+**Still reversible, and cheaply.** `ensure_assignments` short-circuits only for a rater who
+already has rows, so a second rater added later gets all 296 with their own shuffled order and
+resumes normally. Preferably before the classifier import (classifier spec §8.4) — server-side
+blinding makes a later blind sitting safe even with labels in the store, and that guarantee is
+worth keeping in reserve rather than spending.
+
+## 8. The live store's `classifier_labels` was rebuilt before the first import
+
+`out/ratings.sqlite` was created 2026-08-07 from a checkout predating the classifier spec's §8.3
+change, so it carried the single-judge table — `sample_id` alone as primary key, `model_id` and
+`prompt_version` on the label row, no foreign key. `db.SCHEMA` uses `CREATE TABLE IF NOT EXISTS`,
+so later opens created the empty `classifier_runs` table beside it and left the stale one in
+place. Nothing failed; the store simply could not have held a second judge, and the classifier
+plan's baseline claim that the change "already landed" was true of the code and false of the data.
+
+Rebuilt 2026-08-10 by `scripts/prepare_reveal_store.py`, which drops the table and re-applies
+`db.SCHEMA` so the canonical definition stays in one place. The same run deleted 296 assignment
+rows belonging to `image_url` — not a rater, but a stray request to `/rate/image_url` that reached
+`ensure_assignments`.
+
+- Free only because the table was empty. The script refuses a non-empty one: which `run_id` a
+  pre-existing label belongs to is not a question it can answer.
+- Backup at `out/ratings.pre-reveal-20260810T164216Z.sqlite` (gitignored, local only).
+- Verified after the rebuild: foreign key enforced (an orphan `run_id` is refused), two judges can
+  label one sample, 296 `alice` judgments and all `run_config` rows intact, `integrity_check` ok,
+  `foreign_key_check` clean, second run a no-op.

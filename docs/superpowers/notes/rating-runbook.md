@@ -98,8 +98,20 @@ an operational mechanism for growing a rating session already in progress.
 
     H1_DB=out/ratings.sqlite UV_CACHE_DIR=.uv-cache uv run uvicorn h1.app:app --port 8000
 
-Rater A opens http://localhost:8000/rate/alice, rater B /rate/bob. Use the
-same rater id every session; progress resumes automatically.
+Rater A opens http://localhost:8000/rate/alice. Use the same rater id every
+session; progress resumes automatically.
+
+**H1 ships single-rater — `alice`, 296/296, blind phase complete.** Decided
+2026-08-10; see §7 of `h1-implementation-decisions.md` for what that costs. A
+second rater would open `/rate/bob` and get their own shuffled order, and
+adding one later still works, but nothing in this runbook is waiting on it.
+
+Any path under `/rate/` creates a rater on first request, so a typo or a stray
+browser fetch becomes 296 assignment rows under a rater id nobody chose —
+`image_url` did exactly that and had to be cleaned out with
+`scripts/prepare_reveal_store.py --drop-rater`. Check
+`SELECT rater_id, count(*) FROM assignments GROUP BY 1` before trusting a
+progress count.
 
 **Running the session inside a sandbox** needs two changes: bind to all
 interfaces so the port is reachable from outside the container, and have the
@@ -164,38 +176,40 @@ Verify the revision landed and that only the latest counts:
 Revising does not change the rater's progress count or re-open the sample in
 the browser; the rater simply carries on from wherever the server left them.
 
-## After both raters finish
+## After the blind phase finishes
 
-Three things to produce, all against `out/ratings.sqlite`. The two files are
-spec §6.1's named deliverables — the agreement report alone is not the study
-output.
+Two things to produce, both against `out/ratings.sqlite`. These are spec §6.1's
+named deliverables.
 
     UV_CACHE_DIR=.uv-cache uv run python -c "
-    import json
-    from h1.analysis import agreement_report
     from h1.db import connect
     from h1.export import write_inspect_dataset, write_ratings_csv
 
     conn = connect('out/ratings.sqlite')
 
-    # 1. agreement report (stdout and a file, so the numbers are archived)
-    report = agreement_report(conn, 'alice', 'bob')
-    print(json.dumps(report, indent=2))
-    open('out/agreement.json', 'w').write(json.dumps(report, indent=2) + '\n')
-
-    # 2. tidy CSV -- one row per latest judgment, both raters
+    # 1. tidy CSV -- one row per latest judgment
     write_ratings_csv(conn, 'out/ratings.csv')
 
-    # 3. Inspect dataset -- one file PER RATER; the writer takes a single
+    # 2. Inspect dataset -- one file PER RATER; the writer takes a single
     #    rater_id and emits only that rater's labelled samples.
     write_inspect_dataset(conn, 'out/inspect_dataset_alice.jsonl', rater_id='alice')
-    write_inspect_dataset(conn, 'out/inspect_dataset_bob.jsonl', rater_id='bob')
     "
+
+**There is no agreement report.** `agreement_report` compares two raters and
+this study has one, so it raises `ValueError: the two raters share no labelled
+samples` for any pair involving `bob`. Everything in spec §6.2 — Cohen's κ, the
+automation/augmentation binary agreement, the within- versus cross-bucket
+split, per-rater `None` rate — is unavailable, not merely unrun. If a second
+rater is ever added, restore the call:
+
+    report = agreement_report(conn, 'alice', 'bob')
+    open('out/agreement.json', 'w').write(json.dumps(report, indent=2) + '\n')
 
 Note that `out/` is now mostly gitignored (only the two frozen draws are
 tracked), so these outputs stay local unless deliberately added.
 
-Reading the report: `raw_agreement` and `cohens_kappa` are 6-way over every
+Reading the report, should a two-rater run ever produce one: `raw_agreement`
+and `cohens_kappa` are 6-way over every
 shared labelled sample, `None` included. `binary_agreement`,
 `within_bucket_disagreements` and `cross_bucket_disagreements` are computed
 over `n_binary` — the subset where *both* raters chose one of the five
@@ -208,3 +222,10 @@ denominator; they do not.
 ## Phase 2 (reveal) — not yet built
 
 Requires the classifier run to populate `classifier_labels` first. See spec §7.
+
+The store itself is ready: as of 2026-08-10 `classifier_labels` is the
+multi-judge `(sample_id, run_id)` shape with its foreign key into
+`classifier_runs`, and the blind phase is complete, so classifier spec §8.4's
+"import after the blind phase" condition is already satisfied. Still missing
+are the importer, `run_config['reveal_run_id']`, and the phase-2 route —
+`app.py` hardcodes `'blind'` in all three places it names a phase.
