@@ -4,11 +4,13 @@ Every filter here is a pre-registration decision, fixed before any label
 exists. AEI's task split has moved between releases, so the release itself is
 pinned too: reading a later CSV silently changes what H2 was tested against.
 
-`1p_api` is deliberately unreachable from this module. Its automation share is
-ceiling-compressed (71% of tasks in the 90-100 band, 12% tied at exactly
-100.00) and its month-to-month rank stability is correspondingly weaker
-(rho ~0.81 against claude_ai's ~0.91), so it is a secondary comparison to be
-run explicitly and caveated, never a default.
+`AEI_CSV` (source claude_ai) is the pre-registered primary comparator and the
+default everywhere in this module. Passing a different CSV -- `1p_api`, say,
+whose automation share is ceiling-compressed (71% of tasks in the 90-100 band,
+12% tied at exactly 100.00) and whose month-to-month rank stability is
+correspondingly weaker (rho ~0.81 against claude_ai's ~0.91) -- is a deliberate,
+reportable act: nothing in this module hides that a swap happened, and
+`source_note` always names the file actually read rather than the default.
 """
 
 import csv
@@ -21,11 +23,20 @@ GEO_LEVEL = "global"
 CATEGORY = "onet"
 TASK_LEVEL = "0"
 
-SOURCE_NOTE = (
-    f"AEI sixth release {AEI_CSV}, source claude_ai, period {PERIOD}, "
-    f"{GEO_LEVEL} geography, hierarchy_level {TASK_LEVEL} (O*NET Task), "
-    f"metric {METRIC}"
-)
+
+def source_note(csv_path=AEI_CSV) -> str:
+    """Describe the comparator actually used, naming the real file read.
+
+    A constant here would lie the moment `--aei-csv` points somewhere else --
+    there is no "source" column in AEI's CSV to check it against, so the note
+    is built from the path actually passed rather than asserting a source
+    (`claude_ai` versus `1p_api`) that the caller may have overridden.
+    """
+    return (
+        f"AEI release {Path(csv_path).name}, period {PERIOD}, "
+        f"{GEO_LEVEL} geography, hierarchy_level {TASK_LEVEL} (O*NET Task), "
+        f"metric {METRIC}"
+    )
 
 
 def augmentation_shares(csv_path=AEI_CSV) -> dict[str, float]:

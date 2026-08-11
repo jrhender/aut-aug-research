@@ -334,9 +334,18 @@ is overclaiming.
 
 All are prefixes of the same draw and cost nothing extra:
 
-- **k = 50 over the 352 tasks** with depth ≥ 50 — trades tasks for depth in the
-  opposite direction to the primary, and should move ρ within CI if the floor
-  choice is not driving the result.
+- **Quota 50, applied per task** (`h2-analyze --quota 50`) — the same
+  equal-quota estimator as the primary, with the depth raised from 25 to 50.
+  `task_shares` filters each task's records to `task_rank < 50`; it does not
+  drop tasks whose natural depth is shallower than 50. All ~491 tasks are
+  therefore retained, each contributing at `min(depth, 50)`, not only the
+  ~352 tasks with depth ≥ 50. Depth is consequently uneven across tasks —
+  the ~352 at depth 50 alongside others as shallow as the floor of 25 — so
+  this arm has **heteroskedastic measurement error**, unlike the
+  homoskedastic primary (§9.1) that equal quota was chosen to give. It still
+  trades some tasks' effective depth for others' and should move ρ within CI
+  if the floor choice is not driving the result; it is a looser sensitivity
+  than a true depth-50 subset would be, not a substitute for one.
 - **Second judge** on the 491 rank-0 conversations (§7). Needs no new code —
   `scripts/compare_judges.py` takes two label files and the draw, and already
   reports raw agreement, Cohen's κ, marginals, and disagreement by turn-count
@@ -432,3 +441,23 @@ fact.
   cached frame manifest. The frame pass is ~5 minutes over 17GB; re-deriving it
   is safer, caching it is faster. Recommend re-deriving, and recording
   `frame_stats` in the header so a drift is visible.
+
+## 13. Amendments
+
+**2026-08-10 — §9.3's k=50 sensitivity bullet rewritten to describe the
+estimator the code actually runs.** The original text promised "k = 50 over
+the 352 tasks with depth ≥ 50" — a filtered subset. `--quota 50` does not
+filter tasks; `task_shares` truncates each task's records to `task_rank <
+quota` and keeps every task that has any records at all, so a task shallower
+than 50 contributes at its natural depth rather than being dropped. Running
+`--quota 50` therefore gives ~491 tasks at uneven depth, not 352 tasks at a
+uniform depth of 50. The bullet now says that.
+
+This is legitimate to fix by amending the spec, not by adding a
+depth-filtering flag, because of when it happened: made on 2026-08-10, before
+`h2-draw` had produced a draw and before any label existed, so no result was
+in view to shop against. It corrects a description of an estimator to match
+the code that implements it — not a revision of an analysis after seeing
+where the data landed. Had a draw or labels already existed, the correct fix
+would have been the flag, not the words, to avoid the appearance of choosing
+the estimator that reads better after the fact.

@@ -2,7 +2,15 @@ import json
 
 import pytest
 
+import h1.sampler
 from h2.sampler import sample_id, write_sample
+
+
+def test_write_sample_is_imported_from_h1_not_restated():
+    # Design spec 6.3: H2's write_sample behaviour is "retained without
+    # change" from h1.sampler -- literally true only if it is the same
+    # function object, not a byte-identical copy that can drift.
+    assert write_sample is h1.sampler.write_sample
 
 
 def test_sample_id_is_stable_and_seed_dependent():

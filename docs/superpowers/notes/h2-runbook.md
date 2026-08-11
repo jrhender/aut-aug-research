@@ -312,7 +312,10 @@ output means:
   both sides, with a 95% bootstrap interval resampling *tasks* (not
   conversations — the task is the unit of analysis). `rho` is `null` with
   `rho_undefined` set if fewer than two tasks have a computable share, or if
-  either side has zero variance.
+  either side has zero variance. `ci95_n_skipped` is how many of the 2000
+  resamples came back degenerate (no variance on a side) and were excluded
+  from the interval — normally 0 or close to it; a large count means the
+  interval is built from meaningfully fewer than 2000 estimates.
 - **`n_tasks`** — how many tasks the correlation was computed over (≤ 491;
   see the drop lists below for why it can be fewer).
 - **`quota`** — the equal-quota depth actually used (25 for the primary
@@ -333,12 +336,21 @@ output means:
   taken by rank parity, correlated, then stepped up from half-depth to full
   depth by Spearman-Brown. This estimates how much of any rho gap is our
   own instrument noise, separate from a real disagreement with AEI.
+  `reliability_ci95` is that reliability's own 95% bootstrap interval,
+  resampling tasks the same way `ci95` does — reported because correcting
+  `rho` by a noisily estimated reliability widens the corrected interval,
+  and `rho_corrected` alone would overclaim precision it doesn't have.
+  `reliability_ci95` is `null` whenever `reliability` itself is `null`; the
+  accompanying `reliability_ci95_n_skipped` (same meaning as `ci95_n_skipped`
+  above) is present only alongside a real interval.
 - **`rho_corrected`** — `rho` divided by `sqrt(reliability)`, i.e. the
   attenuation-corrected estimate; `null` if `ceiling.reliability` is `null`
   or non-positive. This corrects for measurement error on our side only —
-  AEI publishes no per-task *n*, so their sampling error can't be
-  estimated, making this a partial correction and an upper bound, not a
-  clean disattenuation.
+  AEI publishes no per-task *n*, so their sampling error can't be estimated.
+  Correcting only our side gives rho_partial = rho_obs / sqrt(reliability_ours)
+  = rho_true * sqrt(reliability_AEI), and since reliability_AEI ≤ 1,
+  rho_partial ≤ rho_true: a partial correction and a **lower** bound on the
+  true correlation, not an upper one, and not a clean disattenuation.
 - **`turn_count_profile`** — the confound check (§9.4): augmentation share
   within each turn-count bucket (`1`, `2-3`, `4-10`, `11+`), with counts
   alongside rates. If share tracks turn count closely, a high rho is partly
@@ -364,13 +376,15 @@ uv run h2-analyze \
     --out out/h2_results_k50.json
 ```
 
-One caveat worth knowing before reading it: the design doc frames this as
-"k=50 over the 352 tasks with depth ≥ 50", but `--quota 50` doesn't drop the
-other 139 tasks — `task_shares` only filters by `task_rank`, so a task
-with fewer than 50 candidates simply contributes what it has (its own
-`n_bucketed` will show that). Expect `n_tasks` close to 491 here, not 352;
-check `per_task[...]["n_bucketed"]` against 50 for tasks you want the
-literal depth-50 comparison for.
+Worth knowing before reading it: `--quota 50` does not filter down to a
+depth-50 subset — `task_shares` only truncates by `task_rank`, so a task with
+fewer than 50 candidates simply contributes what it has (its own
+`n_bucketed` will show that). Expect `n_tasks` close to 491 here, not a
+smaller depth-≥-50 subset; check `per_task[...]["n_bucketed"]` against 50 for
+tasks you want the literal depth-50 comparison for. Depth is therefore uneven
+across tasks in this arm, unlike the equal-quota primary — the design doc's
+§9.3 (amended 2026-08-10, before any draw or label existed) describes this
+estimator directly, so there is no discrepancy left to reconcile here.
 
 ## What must never happen
 

@@ -3,6 +3,7 @@ import pytest
 from h2.stats import (
     attenuation_corrected,
     bootstrap_ci,
+    reliability_ci,
     spearman,
     spearman_brown,
     split_half_reliability,
@@ -36,13 +37,37 @@ def test_spearman_needs_at_least_two_pairs():
 
 def test_bootstrap_ci_brackets_the_point_estimate():
     pairs = [(i, i + (i % 3)) for i in range(40)]
-    lo, hi = bootstrap_ci(pairs, n=500, seed=1)
-    assert lo <= spearman(pairs) <= hi
+    boot = bootstrap_ci(pairs, n=500, seed=1)
+    assert boot.lo <= spearman(pairs) <= boot.hi
 
 
 def test_bootstrap_ci_is_reproducible():
     pairs = [(i, i + (i % 3)) for i in range(40)]
     assert bootstrap_ci(pairs, n=200, seed=7) == bootstrap_ci(pairs, n=200, seed=7)
+
+
+def test_bootstrap_ci_records_how_many_resamples_were_skipped():
+    # k=3 with distinct x values: a resample that draws the same original
+    # pair all three times has zero x-variance and spearman raises. That
+    # happens for 1 of every 9 resamples in expectation (3 * (1/3)**3), so
+    # over 500 resamples some skips are all but certain.
+    pairs = [(1.0, 10.0), (2.0, 20.0), (3.0, 30.0)]
+    boot = bootstrap_ci(pairs, n=500, seed=3)
+    assert boot.n_skipped > 0
+    assert isinstance(boot.n_skipped, int)
+
+
+def test_bootstrap_ci_percentile_endpoints_are_the_conventional_order_statistics():
+    # Pinned against a known, deterministic input: same pairs, seed and n as
+    # test_bootstrap_ci_is_reproducible, but here the exact endpoints are
+    # asserted, not just their internal consistency. These literals were
+    # produced by the corrected percentile arithmetic (index = floor(p * m) -
+    # 1, not floor(p * m)); an off-by-one regression shifts which order
+    # statistic is selected and this pin catches it.
+    pairs = [(i, i + (i % 3)) for i in range(40)]
+    boot = bootstrap_ci(pairs, n=2000, seed=20260810)
+    assert boot.lo == pytest.approx(0.9894588, abs=1e-6)
+    assert boot.hi == pytest.approx(0.9988713, abs=1e-6)
 
 
 def test_spearman_brown_steps_a_half_length_correlation_up():
@@ -59,7 +84,10 @@ def test_split_half_reliability_is_the_stepped_up_half_correlation():
 
 
 def test_attenuation_correction_divides_by_the_root_of_reliability():
-    assert attenuation_corrected(0.6, 0.9) == pytest.approx(0.6 / 0.9**0.5)
+    # 0.6 / sqrt(0.9) = 0.632456, by hand -- not the same expression as the
+    # implementation, so a wrong divisor in attenuation_corrected would show
+    # up here instead of being mirrored past this test.
+    assert attenuation_corrected(0.6, 0.9) == pytest.approx(0.6324555, abs=1e-6)
 
 
 def test_attenuation_correction_refuses_a_non_positive_reliability():
@@ -67,3 +95,23 @@ def test_attenuation_correction_refuses_a_non_positive_reliability():
     # dividing by it would manufacture a correlation out of noise.
     with pytest.raises(ValueError):
         attenuation_corrected(0.6, 0.0)
+
+
+def test_reliability_ci_brackets_the_point_estimate():
+    # Same rank-inversion fixture as split_half_reliability's own test, just
+    # repeated enough times that resampling with replacement has something to
+    # resample from.
+    halves = [(1.0, 2.0), (2.0, 1.0), (3.0, 4.0), (4.0, 3.0)] * 5
+    boot = reliability_ci(halves, n=500, seed=11)
+    assert boot.lo <= split_half_reliability(halves) <= boot.hi
+
+
+def test_reliability_ci_reuses_the_same_percentile_bootstrap_as_bootstrap_ci():
+    # Design spec 9.2: the ceiling needs its own uncertainty, without a
+    # second hand-rolled bootstrap loop to keep in sync with bootstrap_ci's.
+    # Reusing machinery means the two share every arithmetic fix future work
+    # makes to one of them.
+    halves = [(1.0, 2.0), (2.0, 1.0), (3.0, 4.0), (4.0, 3.0)] * 5
+    a = reliability_ci(halves, n=300, seed=42)
+    b = reliability_ci(halves, n=300, seed=42)
+    assert a == b

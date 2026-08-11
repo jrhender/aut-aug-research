@@ -17,28 +17,18 @@ from pathlib import Path
 import pyarrow.parquet as pq
 
 import h2
-from h1.sampler import project_conversation
+from h1.sampler import project_conversation, write_sample
 from h2.aei import AEI_CSV, METRIC, PERIOD, published_tasks
 from h2.draw import CAP, FLOOR, SEED, draw, eligible_tasks
 from h2.frame import FRAME_COLUMNS, build_frame
 
+# write_sample is imported, not restated: design spec 6.3 says this behaviour
+# is "retained without change" from h1.sampler, and importing is what makes
+# that literally true rather than merely true by inspection of two copies.
+
 
 def sample_id(conversation_hash: str, seed: int) -> str:
     return hashlib.sha256(f"{conversation_hash}:{seed}".encode()).hexdigest()[:16]
-
-
-def write_sample(path, rows: list[dict], header: dict) -> None:
-    """Write the frozen draw. Refuses to clobber an existing one."""
-    path = Path(path)
-    if path.exists():
-        raise FileExistsError(
-            f"{path} exists; the frozen draw is immutable, choose a new path"
-        )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as fh:
-        fh.write(json.dumps({"record_type": "header", **header}) + "\n")
-        for row in rows:
-            fh.write(json.dumps({"record_type": "sample", **row}) + "\n")
 
 
 def _pass_one(shards: list[Path]) -> tuple[list[dict], dict]:

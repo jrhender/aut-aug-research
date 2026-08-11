@@ -6,11 +6,14 @@ its statistic is a rank correlation between aggregate shares, and its inputs
 are files. Different unit, different statistic, different source.
 """
 
+import statistics
+
 from h1.classifier.parse import PARSE_ERROR
 from h1.labels import NONE, bucket
 from h2.stats import (
     attenuation_corrected,
     bootstrap_ci,
+    reliability_ci,
     spearman,
     split_half_reliability,
 )
@@ -26,7 +29,7 @@ def bucket_of(n_turns: int) -> str:
     for low, high, name in BUCKETS:
         if n_turns >= low and (high is None or n_turns <= high):
             return name
-    return "?"
+    raise ValueError(f"n_turns must be at least 1, got {n_turns}")
 
 
 def _undefined_reason(pairs: list[tuple[float, float]]) -> str | None:
@@ -84,8 +87,9 @@ def primary(
         result["rho_undefined"] = undefined
     else:
         result["rho"] = spearman(pairs)
-        lo, hi = bootstrap_ci(pairs)
-        result["ci95"] = [lo, hi]
+        boot = bootstrap_ci(pairs)
+        result["ci95"] = [boot.lo, boot.hi]
+        result["ci95_n_skipped"] = boot.n_skipped
     return result
 
 
@@ -115,9 +119,17 @@ def ceiling(
         result["half_correlation"] = None
         result["reliability"] = None
         result["reliability_undefined"] = undefined
+        result["reliability_ci95"] = None
     else:
         result["half_correlation"] = spearman(halves)
         result["reliability"] = split_half_reliability(halves)
+        # Design spec 9.2: the ceiling is reported with its own uncertainty,
+        # not as a bare point estimate -- disattenuating rho by a noisily
+        # estimated reliability widens the corrected interval, and quoting
+        # rho_corrected without this would overclaim.
+        boot = reliability_ci(halves)
+        result["reliability_ci95"] = [boot.lo, boot.hi]
+        result["reliability_ci95_n_skipped"] = boot.n_skipped
     return result
 
 
@@ -164,7 +176,7 @@ def level_differences(per_task: dict) -> dict:
         return {"n": 0, "median_abs_pp": None, "p90_abs_pp": None}
     return {
         "n": len(diffs),
-        "median_abs_pp": diffs[len(diffs) // 2],
+        "median_abs_pp": statistics.median(diffs),
         "p90_abs_pp": diffs[int(0.9 * (len(diffs) - 1))],
         "mean_signed_pp": sum(
             v["share"] - v["aei_share"] for v in per_task.values()

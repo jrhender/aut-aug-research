@@ -1,4 +1,4 @@
-from h2.aei import augmentation_shares, published_tasks
+from h2.aei import AEI_CSV, augmentation_shares, published_tasks, source_note
 
 HEADER = (
     "date_start,date_end,geo_id,geo_level,category_name,hierarchy_level,"
@@ -44,3 +44,16 @@ def test_ignores_other_geographies_periods_and_categories(tmp_path):
 def test_ignores_other_metrics(tmp_path):
     body = _row(task="A") + _row(task="B", metric="collaboration_bucket_automation_pct")
     assert set(augmentation_shares(_csv(tmp_path, body))) == {"A"}
+
+
+def test_source_note_names_the_file_actually_passed_not_the_default():
+    # The bug this guards: a hard-coded note kept saying "claude_ai" even when
+    # --aei-csv pointed at a different release (e.g. 1p_api), mislabelling the
+    # provenance of a published number. The note must track the real path.
+    swapped = source_note("aei_1p_api_2026-06-26.csv")
+    assert "aei_1p_api_2026-06-26.csv" in swapped
+    assert "aei_claude_ai" not in swapped
+
+
+def test_source_note_defaults_to_the_pre_registered_comparator():
+    assert AEI_CSV in source_note()
