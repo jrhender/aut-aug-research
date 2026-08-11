@@ -113,6 +113,12 @@ rather than ordinary labelling variance. Whether H1 needs a second rater is
 worth settling before phase-2 assignments are created, because it changes what
 gets created.
 
+> **Settled the same day, after this note was written:** H1 ships single-rater.
+> Phase-2 assignments are for `alice` alone. `h1-implementation-decisions.md`
+> §7 records the decision and its cost, including the missing human ceiling
+> this section names. Still reversible — a second rater added later gets all
+> 296 with their own shuffled order — but nothing is waiting on it.
+
 ## Runbook is stale on two points
 
 `docs/superpowers/notes/classifier-runbook.md` was being edited concurrently on

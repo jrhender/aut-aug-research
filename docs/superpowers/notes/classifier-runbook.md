@@ -2,6 +2,13 @@
 
 Produces a `classifier_labels` file for the reveal phase (harness spec §5.2).
 
+**The H1 runs have been performed.** Two judges over the frozen draw on
+2026-08-10, zero parse errors each; `2026-08-10-ai-judge-run-handoff.md` records
+the run ids, the artifacts, and the pre-registered choice of which one backs the
+reveal. This runbook is now for a *further* run — a new judge, or a re-run of a
+lost artifact — and the pre-registration warnings below apply with more force,
+not less, because the existing judges' labels can already be seen.
+
 Every command below is prefixed `uv run`: `h1-classify` is a console script of
 this project, not something on your PATH. `uv run` also resolves the
 environment first, so it works from a clean checkout.
@@ -96,6 +103,16 @@ uv run h1-classify \
 Model ids are `openrouter/<vendor>/<model>`. Inspect 0.3.252 ships the
 provider; `openrouter.ai` must be allowed by the network policy.
 
+**Shipping the provider is not the same as it working.** Inspect gates
+OpenRouter behind `validate_openai_client("OpenRouter API")`, so without the
+`openai` package the provider is inert — and it fails in the worst way
+available: the `PrerequisiteError` is raised inside `inspect_ai.eval`, which
+`cli.py` calls with `display="none"`, so the process exits 1 having printed
+nothing on either stream. `openai>=1.0` is a declared dependency as of
+2026-08-10, so `uv sync` covers it. If `h1-classify` ever exits non-zero and
+silent, suspect a swallowed `PrerequisiteError` before anything else and re-run
+outside `display="none"` to see it.
+
 296 samples, each producing a `<thinking>` block. Inspect parallelizes.
 Eval logs land in `logs/` unless `--log-dir` says otherwise; they are
 gitignored, because a `.eval` holds the full prompt and completion for every
@@ -158,6 +175,13 @@ uv run h1-classify \
     --model-arg 'provider={"order":["Anthropic"],"allow_fallbacks":false}'
 ```
 
+**`order` names the upstream, so it is vendor-specific — copying this example
+across vendors pins nothing.** For `openrouter/openai/gpt-5.6-*` the upstreams
+are OpenAI, Azure and (for terra) Amazon Bedrock, so the equivalent is
+`provider={"order":["OpenAI"],"allow_fallbacks":false}`, which is what both
+runs of 2026-08-10 used. An `order` naming a vendor that does not serve the
+model leaves `allow_fallbacks: false` to fail the run rather than pin it.
+
 `allow_fallbacks: false` is the load-bearing half. Without it OpenRouter may
 reroute mid-run when the preferred upstream is busy, which is the failure this
 is meant to exclude — an order preference alone is a hint, not a pin. The
@@ -210,10 +234,22 @@ a sweep while the others pass. That is the guard working — but note the runs a
 then not equally powered, and the samples the weak judge lost are plausibly the
 hard ones.
 
-## Before importing into ratings.sqlite
+## Importing into ratings.sqlite
 
-The importer is not built yet. When it is, five rules from the classifier spec
-section 8 apply:
+    uv run h1-import-labels --dry-run out/classifier_labels__*.jsonl
+    uv run h1-import-labels out/classifier_labels__*.jsonl
+    uv run h1-import-labels --set-reveal-run <RUN_ID>
+
+`--db` defaults to `out/ratings.sqlite`. A dry run makes every check and writes
+nothing; a refusal exits 1 with the reason on stderr and leaves the store
+untouched, because the whole import is one transaction.
+
+Registering the revealed run is a separate command from importing, on purpose:
+storing every judge is routine, and naming the one a rater will see cannot be
+taken back. Both H1 runs were imported on 2026-08-10 and `reveal_run_id` is
+`XJD4hcudThF7XaRDExMiAj` (luna-pro) — attempting to change it now raises.
+
+The importer enforces five rules from classifier spec section 8:
 
 1. **Skip `parse_error` rows.** `classifier_labels.label` is `NOT NULL` and the
    reveal screen renders whatever it finds; asking a rater whether
@@ -223,8 +259,14 @@ section 8 apply:
    denominator.
 2. **Import after the blind phase finishes.** Blinding makes a mid-phase import
    safe and is tested, but there is no gain in spending that guarantee.
+   Already satisfied: the blind phase completed 2026-08-09 and H1 ships
+   single-rater (`h1-implementation-decisions.md` §7).
 3. **Many runs per database, one revealed.** `classifier_labels` is keyed
-   `(sample_id, run_id)`, so every judge model can be stored. Phase 2 shows one
+   `(sample_id, run_id)`, so every judge model can be stored. `out/ratings.sqlite`
+   was rebuilt to that shape on 2026-08-10 — it had been created from a checkout
+   predating the change, and `CREATE TABLE IF NOT EXISTS` does not migrate. Any
+   *other* store, including a copy taken before that date, still needs
+   `scripts/prepare_reveal_store.py` run against it first. Phase 2 shows one
    label, and which run that is goes in `run_config['reveal_run_id']`, immutable
    once set. It is a pre-registration decision, fixed before rating: choosing
    after seeing the labels lets the comparator be picked for a favourable

@@ -175,11 +175,84 @@ def load_sample(conn: sqlite3.Connection, sample_path: Path, batch_size: int) ->
     return header
 
 
+def reveal_run_id(conn: sqlite3.Connection) -> str | None:
+    """The run phase 2 reveals, or None if no choice has been registered."""
+    row = conn.execute(
+        "SELECT value FROM run_config WHERE key = 'reveal_run_id'"
+    ).fetchone()
+    return row[0] if row else None
+
+
+def set_reveal_run(conn: sqlite3.Connection, run_id: str) -> str:
+    """Register which classifier run phase 2 reveals. Immutable once set.
+
+    Phase 2 shows the rater one label, so exactly one run backs a reveal
+    sitting, and *which* one is a pre-registration decision rather than a
+    configuration value. Choosing after seeing the labels would let the
+    comparator be selected for a favourable adequacy number -- with several
+    judges stored, that is a several-way garden of forking paths. Taking the
+    choice off the table is the whole point, so a conflicting value is refused
+    the way `load_sample` refuses a second draw, and re-registering the same
+    run is a no-op rather than an error.
+
+    The run must already be imported: `reveal_run_id` naming a run with no
+    labels would fail every phase-2 gate at rating time, which is a discovery
+    to make here and not with a rater waiting.
+    """
+    if not conn.execute(
+        "SELECT 1 FROM classifier_runs WHERE run_id = ?", (run_id,)
+    ).fetchone():
+        raise ValueError(
+            f"no classifier run {run_id!r} in this store; import its labels "
+            "before registering it as the revealed run"
+        )
+
+    current = reveal_run_id(conn)
+    if current is not None and current != run_id:
+        raise ValueError(
+            f"reveal_run_id is already {current!r} and is immutable; it is a "
+            "pre-registration commitment, not a setting. Use a new database if "
+            "the study is being re-run."
+        )
+    if current is None:
+        conn.execute(
+            "INSERT INTO run_config (key, value) VALUES ('reveal_run_id', ?)",
+            (run_id,),
+        )
+        conn.commit()
+    return run_id
+
+
+def revealed_label(conn: sqlite3.Connection, sample_id: str) -> str | None:
+    """The revealed run's label for this sample, or None if it has none.
+
+    The `run_id` is resolved inside the statement rather than by the caller so
+    that there is no code path through which a phase-2 screen can obtain some
+    other stored judge's label: the query cannot express it.
+    """
+    row = conn.execute(
+        "SELECT label FROM classifier_labels WHERE sample_id = ? AND run_id ="
+        " (SELECT value FROM run_config WHERE key = 'reveal_run_id')",
+        (sample_id,),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def ensure_assignments(conn: sqlite3.Connection, rater_id: str, phase: str) -> None:
     """Create this rater's shuffled order for the phase, once.
 
     The permutation is seeded per rater and phase so it is reproducible, and
-    persisted so it survives restarts.
+    persisted so it survives restarts. Seeding on the phase as well as the
+    rater is what gives sitting two a different order from sitting one, which
+    spec §5.2 asks for against the re-read cost.
+
+    **Phase 2 is assigned only over samples the revealed run labelled.** The
+    §8 gate — refuse phase 2 for any sample lacking a row — is a property of
+    the assignment set rather than a check at serving time, so a sample the
+    revealed run failed to parse is never shown, and `progress` and the
+    phase-2 denominator agree with each other by construction. A sample four
+    other judges labelled is still excluded: the gate is evaluated against the
+    revealed run alone.
     """
     existing = conn.execute(
         "SELECT count(*) FROM assignments WHERE rater_id = ? AND phase = ?",
@@ -188,9 +261,32 @@ def ensure_assignments(conn: sqlite3.Connection, rater_id: str, phase: str) -> N
     if existing:
         return
 
-    sample_ids = [
-        r[0] for r in conn.execute("SELECT sample_id FROM samples ORDER BY draw_order")
-    ]
+    if phase == "reveal":
+        run_id = reveal_run_id(conn)
+        if run_id is None:
+            raise ValueError(
+                "run_config['reveal_run_id'] is not set, so there is no label "
+                "to reveal; register the run first "
+                "(h1-import-labels --set-reveal-run RUN_ID)"
+            )
+        sample_ids = [
+            r[0]
+            for r in conn.execute(
+                "SELECT s.sample_id FROM samples s"
+                " JOIN classifier_labels l ON l.sample_id = s.sample_id"
+                " WHERE l.run_id = ? ORDER BY s.draw_order",
+                (run_id,),
+            )
+        ]
+        if not sample_ids:
+            raise ValueError(
+                f"the revealed run {run_id!r} has no labels in this store"
+            )
+    else:
+        sample_ids = [
+            r[0]
+            for r in conn.execute("SELECT sample_id FROM samples ORDER BY draw_order")
+        ]
     rng = random.Random(f"{rater_id}:{phase}")
     rng.shuffle(sample_ids)
     conn.executemany(

@@ -94,12 +94,26 @@ assigning `draw_order`. That matters if someone needs to re-derive a
 smaller sample from the frozen artifact for some other purpose — it is not
 an operational mechanism for growing a rating session already in progress.
 
-## Run a session
+## Run a session (phase 1, blind)
 
     H1_DB=out/ratings.sqlite UV_CACHE_DIR=.uv-cache uv run uvicorn h1.app:app --port 8000
 
-Rater A opens http://localhost:8000/rate/alice, rater B /rate/bob. Use the
-same rater id every session; progress resumes automatically.
+Rater A opens http://localhost:8000/rate/alice. Use the same rater id every
+session; progress resumes automatically. Phase 2 is the same server on
+`/reveal/{rater_id}` — see "Phase 2 (reveal)" below; this section is phase 1
+and its `/rate/` path only.
+
+**H1 ships single-rater — `alice`, 296/296, blind phase complete.** Decided
+2026-08-10; see §7 of `h1-implementation-decisions.md` for what that costs. A
+second rater would open `/rate/bob` and get their own shuffled order, and
+adding one later still works, but nothing in this runbook is waiting on it.
+
+Any path under `/rate/` creates a rater on first request, so a typo or a stray
+browser fetch becomes 296 assignment rows under a rater id nobody chose —
+`image_url` did exactly that and had to be cleaned out with
+`scripts/prepare_reveal_store.py --drop-rater`. Check
+`SELECT rater_id, count(*) FROM assignments GROUP BY 1` before trusting a
+progress count.
 
 **Running the session inside a sandbox** needs two changes: bind to all
 interfaces so the port is reachable from outside the container, and have the
@@ -164,38 +178,92 @@ Verify the revision landed and that only the latest counts:
 Revising does not change the rater's progress count or re-open the sample in
 the browser; the rater simply carries on from wherever the server left them.
 
-## After both raters finish
+## After the blind phase finishes
 
-Three things to produce, all against `out/ratings.sqlite`. The two files are
-spec §6.1's named deliverables — the agreement report alone is not the study
-output.
+Two things to produce, both against `out/ratings.sqlite`. These are spec §6.1's
+named deliverables.
 
     UV_CACHE_DIR=.uv-cache uv run python -c "
-    import json
-    from h1.analysis import agreement_report
     from h1.db import connect
     from h1.export import write_inspect_dataset, write_ratings_csv
 
     conn = connect('out/ratings.sqlite')
 
-    # 1. agreement report (stdout and a file, so the numbers are archived)
-    report = agreement_report(conn, 'alice', 'bob')
-    print(json.dumps(report, indent=2))
-    open('out/agreement.json', 'w').write(json.dumps(report, indent=2) + '\n')
-
-    # 2. tidy CSV -- one row per latest judgment, both raters
+    # 1. tidy CSV -- one row per latest judgment
     write_ratings_csv(conn, 'out/ratings.csv')
 
-    # 3. Inspect dataset -- one file PER RATER; the writer takes a single
+    # 2. Inspect dataset -- one file PER RATER; the writer takes a single
     #    rater_id and emits only that rater's labelled samples.
     write_inspect_dataset(conn, 'out/inspect_dataset_alice.jsonl', rater_id='alice')
-    write_inspect_dataset(conn, 'out/inspect_dataset_bob.jsonl', rater_id='bob')
     "
+
+## Judge-vs-rater comparison (spec §6.3)
+
+`comparison_report` compares any two *label sources* — a rater in a phase, or
+a classifier run — so judge-vs-rater, judge-vs-judge and rater-vs-rater are one
+function. It only makes sense once labels are imported and `reveal_run_id` is
+registered; running it before that would let the revealed run be picked on the
+comparison, which is what the pre-registration exists to prevent.
+
+    UV_CACHE_DIR=.uv-cache uv run python -c "
+    import json
+    from h1.analysis import comparison_report, judge, rater
+    from h1.db import connect, reveal_run_id
+
+    conn = connect('out/ratings.sqlite')
+    reports = {
+        'revealed_judge_vs_alice': comparison_report(
+            conn, judge(reveal_run_id(conn)), rater('alice')),
+        'sensitivity_judge_vs_alice': comparison_report(
+            conn, judge('CH4BVSp426u4SVbkKXVJWb'), rater('alice')),
+        'judge_vs_judge': comparison_report(
+            conn, judge(reveal_run_id(conn)), judge('CH4BVSp426u4SVbkKXVJWb')),
+    }
+    open('out/comparison.json', 'w').write(json.dumps(reports, indent=2) + '\n')
+    "
+
+**Two denominators, and they are not interchangeable.** `agreement_full` is
+over every shared labelled item, `None` included — the honest measure against
+an unfiltered corpus. `agreement_five_pattern` is restricted to items where
+*both* sources returned one of the five patterns (`n_five_pattern`), which is
+the AEI-faithful figure and the higher of the two. `binary_agreement` collapses
+that same subset to automation/augmentation, so it shares a denominator with
+`agreement_five_pattern` and **not** with `agreement_full`. Reporting only the
+faithful one flatters the classifier; reporting only the full one compares
+unlike things. The gap between them is mostly `None` calibration, which
+`none_concordance` breaks out over the items either source called `None`.
+
+`comparability_warnings` is empty or it is load-bearing: it fires when two runs
+differ on `prompt_version`, `renderer_version` or `draw_sha256`, where a
+difference reads as a model effect while being nothing of the sort (classifier
+spec §8.6).
+
+Spec §6.3 also asks for a sensitivity restricted to items where both raters
+concur. `concurring_samples(conn, 'alice', 'bob')` produces that set for
+`only_samples=`; it is unavailable single-rater and refuses rather than
+returning an empty set.
+
+**None of these is the adequacy number.** Phase 2 asks whether a label is the
+*best* categorization, which is a different and more permissive question than
+blind agreement, and it is the phase-2 figure that compares to AEI's 90.7%.
+
+## Inter-rater agreement
+
+**There is no agreement report.** `agreement_report` compares two raters and
+this study has one, so it raises `ValueError: the two raters share no labelled
+samples` for any pair involving `bob`. Everything in spec §6.2 — Cohen's κ, the
+automation/augmentation binary agreement, the within- versus cross-bucket
+split, per-rater `None` rate — is unavailable, not merely unrun. If a second
+rater is ever added, restore the call:
+
+    report = agreement_report(conn, 'alice', 'bob')
+    open('out/agreement.json', 'w').write(json.dumps(report, indent=2) + '\n')
 
 Note that `out/` is now mostly gitignored (only the two frozen draws are
 tracked), so these outputs stay local unless deliberately added.
 
-Reading the report: `raw_agreement` and `cohens_kappa` are 6-way over every
+Reading the report, should a two-rater run ever produce one: `raw_agreement`
+and `cohens_kappa` are 6-way over every
 shared labelled sample, `None` included. `binary_agreement`,
 `within_bucket_disagreements` and `cross_bucket_disagreements` are computed
 over `n_binary` — the subset where *both* raters chose one of the five
@@ -205,6 +273,89 @@ reported as `none_none`, `none_vs_pattern` and the per-rater `none_rate`.
 Do not compare `binary_agreement` against `raw_agreement` as if they shared a
 denominator; they do not.
 
-## Phase 2 (reveal) — not yet built
+## Phase 2 (reveal)
 
-Requires the classifier run to populate `classifier_labels` first. See spec §7.
+    H1_DB=out/ratings.sqlite UV_CACHE_DIR=.uv-cache uv run uvicorn h1.app:app --port 8000
+
+Rater A opens http://localhost:8000/**reveal**/alice — a different path from
+phase 1, same server. The screen shows the transcript, the revealed run's label
+for that conversation, and one question: *"Does this label represent the best
+categorization for this conversation?"* Yes or no, an optional note, and no
+confidence scale — Appendix C's protocol is a yes/no adequacy check, and adding
+a third answer would produce a number that no longer sits beside 90.7%.
+
+Assignments are created on first request, in an order seeded on
+`{rater}:{phase}` and therefore different from the blind order (verified: zero
+positional overlap across all 296). **Only samples the revealed run labelled
+are assigned**, so a parse failure drops out of phase 2 entirely rather than
+being served as a question with no answer; here that excludes nothing, since
+neither run produced a parse error.
+
+Opening `/reveal/...` before `reveal_run_id` is registered returns 409 naming
+the missing key rather than a blank panel.
+
+Running inside a sandbox needs the same two changes phase 1 does — bind with
+`--host 0.0.0.0` and have the host publish the port. See "Run a session"
+above; it is the same server, so if phase 1 was reachable, phase 2 is.
+
+### Correcting a phase-2 misclick
+
+Same shape as phase 1 and the same limitation: re-POSTing writes a second row,
+`latest_judgments` returns the newer one, and no GET route reaches an
+already-judged sample, so the correction goes straight to the server. The form
+fields differ — `adequacy`, never `label` or `confidence`:
+
+    curl -X POST http://localhost:8000/reveal/alice/SAMPLE_ID \
+      -d started_at=2026-08-10T00:00:00+00:00 \
+      -d adequacy=no \
+      -d 'note=revision: corrected misclick'
+
+`adequacy` must be exactly `yes` or `no`; anything else is a 422 rather than a
+silently dropped answer. Find the sample id the same way as in phase 1, adding
+`AND phase = 'reveal'` to the query. As in phase 1, a revision does not change
+the progress count or re-open the sample in the browser.
+
+### Reading the result
+
+    UV_CACHE_DIR=.uv-cache uv run python -c "
+    import json
+    from h1.analysis import adequacy_report
+    from h1.db import connect
+
+    report = adequacy_report(connect('out/ratings.sqlite'), 'alice')
+    print(json.dumps(report, indent=2))
+    open('out/adequacy.json', 'w').write(json.dumps(report, indent=2) + '\n')
+    "
+
+`adequacy_rate` is over everything judged; `adequacy_rate_five_pattern`
+excludes items the classifier called `None`, because Appendix C's validation
+names only the five patterns. The `None` items are still *asked* about — the
+filter belongs at analysis time, not at serving time (classifier spec §8.7).
+
+`permissiveness_gap` is the number spec §5.2 is really after: adequacy minus
+blind agreement over the same items. It is how much of a published adequacy
+figure comes from the protocol being permissive rather than the classifier
+being right, and `adequacy_when_blind_differed` is where that gap lives — items
+the rater would not have chosen but accepts as defensible once shown.
+
+`agreement_report` and `comparison_report` both refuse a reveal-phase call by
+name: phase 2 records no labels, so there is nothing for them to compare.
+
+### The store, as of 2026-08-10
+
+| | |
+| :-- | :-- |
+| `classifier_labels` | 592 rows — 296 per judge, no parse errors either side |
+| `classifier_runs` | `XJD4hcudThF7XaRDExMiAj` (luna-pro), `CH4BVSp426u4SVbkKXVJWb` (terra) |
+| `run_config['reveal_run_id']` | `XJD4hcudThF7XaRDExMiAj` — **immutable, already written** |
+| phase-2 denominator | 296, the whole draw |
+
+What remains is the sitting itself: nobody has answered a phase-2 question yet,
+so `assignments` still holds only the 296 blind rows. They are created the
+first time `/reveal/alice` is opened.
+
+Terra's labels live in the same table and must never reach a phase-2 page.
+`revealed_label` resolves `reveal_run_id` inside its own statement, so no code
+path can ask it for another run's label, and the page emits exactly one
+`data-classifier-label` — asserted per request against a fixture where the two
+stored judges disagree on every sample.
