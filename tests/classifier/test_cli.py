@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from h1.classifier.cli import main, parse_model_args
+from h1.classifier.cli import _parser, expected_sha256, main, parse_model_args
+from h1.classifier.dataset import DRAW_SHA256, file_sha256
 
 _RECORD = {
     "record_type": "sample",
@@ -223,3 +224,37 @@ def test_refuses_to_overwrite(tmp_path):
     _run(tmp_path, "<answer>Learning</answer>")
     with pytest.raises(FileExistsError):
         _run(tmp_path, "<answer>Learning</answer>")
+
+
+def test_expect_sha256_accepts_a_matching_draw(tmp_path):
+    draw = tmp_path / "draw.jsonl"
+    draw.write_text('{"record_type": "header"}\n', encoding="utf-8")
+    digest = file_sha256(draw)
+    args = _parser().parse_args(
+        ["--sample", str(draw), "--out", "x.jsonl", "--model", "mockllm/model",
+         "--expect-sha256", digest]
+    )
+    assert expected_sha256(args) == digest
+
+
+def test_expect_sha256_overrides_the_h1_default(tmp_path):
+    args = _parser().parse_args(
+        ["--sample", "d.jsonl", "--out", "x.jsonl", "--model", "mockllm/model",
+         "--expect-sha256", "abc123"]
+    )
+    assert expected_sha256(args) == "abc123"
+
+
+def test_no_verify_hash_wins_over_expect_sha256():
+    args = _parser().parse_args(
+        ["--sample", "d.jsonl", "--out", "x.jsonl", "--model", "mockllm/model",
+         "--expect-sha256", "abc123", "--no-verify-hash"]
+    )
+    assert expected_sha256(args) is None
+
+
+def test_default_is_still_the_h1_draw():
+    args = _parser().parse_args(
+        ["--sample", "d.jsonl", "--out", "x.jsonl", "--model", "mockllm/model"]
+    )
+    assert expected_sha256(args) == DRAW_SHA256

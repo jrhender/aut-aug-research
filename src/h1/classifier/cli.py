@@ -37,6 +37,14 @@ def _parser() -> argparse.ArgumentParser:
         help="skip the frozen-draw hash check (fixtures and dry runs only)",
     )
     parser.add_argument(
+        "--expect-sha256",
+        default=None,
+        metavar="HEX",
+        help="pin --sample to this SHA-256 instead of the H1 draw's. Required "
+        "for any draw other than out/sample.jsonl; --no-verify-hash disables "
+        "checking altogether and is for fixtures only.",
+    )
+    parser.add_argument(
         "--model-arg",
         action="append",
         default=[],
@@ -52,6 +60,19 @@ def _parser() -> argparse.ArgumentParser:
 # that a pinned backend is provable after the fact, and headers are shared
 # artifacts -- an api_key passed this way must not ride along into one.
 _SECRET_HINTS = ("key", "token", "secret", "password", "credential")
+
+
+def expected_sha256(args) -> str | None:
+    """The digest --sample must match, or None to skip the check.
+
+    Three-way rather than two, because H2 draws its own frozen sample: the
+    default must stay H1's published hash, an explicit --expect-sha256 must
+    redirect the guard rather than remove it, and --no-verify-hash must remain
+    the only way to have no guard at all.
+    """
+    if args.no_verify_hash:
+        return None
+    return args.expect_sha256 or DRAW_SHA256
 
 
 def parse_model_args(pairs) -> dict:
@@ -84,7 +105,7 @@ def redact_model_args(model_args: dict) -> dict:
 def main(argv=None, model_args=None) -> int:
     """`model_args` is an injection seam for tests; there is no CLI flag for it."""
     args = _parser().parse_args(argv)
-    expected = None if args.no_verify_hash else DRAW_SHA256
+    expected = expected_sha256(args)
 
     # CLI args first so the test seam can override them; only the CLI's reach the
     # header, since the seam's values are callables and not serializable.
