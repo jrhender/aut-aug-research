@@ -1,0 +1,111 @@
+import pytest
+
+from h2.analysis import ceiling, primary, turn_count_profile
+
+
+def _draw(tasks, per_task, turns=2):
+    return [
+        {"sample_id": f"{t}-{i}", "primary_task_id": t, "task_rank": i,
+         "n_turns": turns}
+        for t in tasks
+        for i in range(per_task)
+    ]
+
+
+def _labels(draw, fn):
+    return {r["sample_id"]: fn(r) for r in draw}
+
+
+def test_primary_reports_rho_over_the_tasks_present_on_both_sides():
+    draw = _draw(["A", "B", "C"], 4)
+    # A all augmentation, B half, C all automation.
+    plan = {"A": "Learning", "B": None, "C": "Directive"}
+    labels = _labels(
+        draw,
+        lambda r: plan[r["primary_task_id"]]
+        or ("Learning" if r["task_rank"] < 2 else "Directive"),
+    )
+    comparator = {"A": 90.0, "B": 50.0, "C": 10.0, "UNSEEN": 70.0}
+    out = primary(labels, draw, comparator, quota=4)
+    assert out["n_tasks"] == 3
+    assert out["rho"] == pytest.approx(1.0)
+    assert "UNSEEN" not in out["per_task"]
+
+
+def test_primary_drops_tasks_with_no_computable_share():
+    draw = _draw(["A", "B"], 2)
+    labels = _labels(
+        draw, lambda r: "None" if r["primary_task_id"] == "B" else "Learning"
+    )
+    out = primary(labels, draw, {"A": 90.0, "B": 50.0}, quota=2)
+    assert out["n_tasks"] == 1
+    assert out["dropped_no_share"] == ["B"]
+    # Only one computable task remains, so rho degrades rather than raising:
+    # h2.stats.spearman needs at least two pairs.
+    assert out["rho"] is None
+    assert out["rho_undefined"] == "fewer than two tasks"
+
+
+def test_primary_honours_the_quota():
+    draw = _draw(["A", "B"], 10)
+    labels = _labels(
+        draw, lambda r: "Learning" if r["task_rank"] < 5 else "Directive"
+    )
+    out = primary(labels, draw, {"A": 90.0, "B": 50.0}, quota=5)
+    assert out["per_task"]["A"]["share"] == pytest.approx(100.0)
+    # Both tasks land at 100.0 our-side, so the x-side has zero variance: rho
+    # degrades rather than raising out of h2.stats._pearson.
+    assert out["rho"] is None
+    assert out["rho_undefined"] == "no variance in shares"
+
+
+def test_primary_returns_a_float_rho_when_the_healthy_path_holds():
+    draw = _draw(["A", "B", "C"], 4)
+    labels = _labels(
+        draw,
+        lambda r: "Learning" if r["primary_task_id"] == "A"
+        else ("Directive" if r["primary_task_id"] == "C"
+              else ("Learning" if r["task_rank"] < 2 else "Directive")),
+    )
+    comparator = {"A": 95.0, "B": 55.0, "C": 5.0}
+    out = primary(labels, draw, comparator, quota=4)
+    assert out["n_tasks"] == 3
+    assert isinstance(out["rho"], float)
+    assert "rho_undefined" not in out
+
+
+def test_ceiling_splits_each_task_by_rank_parity():
+    draw = _draw(["A", "B", "C", "D"], 4)
+    labels = _labels(
+        draw, lambda r: "Learning" if r["primary_task_id"] in ("A", "B") else "Directive"
+    )
+    out = ceiling(labels, draw, quota=4)
+    assert out["n_tasks"] == 4
+    assert out["reliability"] == pytest.approx(1.0)
+
+
+def test_turn_count_profile_buckets_and_counts():
+    draw = (
+        _draw(["A"], 2, turns=1)
+        + _draw(["B"], 2, turns=3)
+        + _draw(["C"], 2, turns=20)
+    )
+    labels = _labels(draw, lambda r: "Learning")
+    out = turn_count_profile(labels, draw)
+    assert out["1"]["n"] == 2
+    assert out["2-3"]["n"] == 2
+    assert out["11+"]["n"] == 2
+    assert out["11+"]["augmentation_share"] == pytest.approx(100.0)
+
+
+def test_level_differences_are_reported_apart_from_rho():
+    from h2.analysis import level_differences
+
+    per_task = {
+        "A": {"share": 90.0, "aei_share": 80.0},
+        "B": {"share": 50.0, "aei_share": 45.0},
+        "C": {"share": 10.0, "aei_share": 40.0},
+    }
+    out = level_differences(per_task)
+    assert out["median_abs_pp"] == pytest.approx(10.0)
+    assert out["n"] == 3
