@@ -168,8 +168,8 @@ current baseline is **322 passed, 0 failed** across the full suite.
 export OPENROUTER_API_KEY=...
 uv run h1-classify \
     --sample out/h2_sample.jsonl \
-    --out out/h2_labels__openrouter-openai-gpt-5.6-luna-pro__ee587f1ca019.jsonl \
-    --model openrouter/openai/gpt-5.6-luna-pro \
+    --out out/h2_labels__openrouter-openai-gpt-5.6-luna__ee587f1ca019.jsonl \
+    --model openrouter/openai/gpt-5.6-luna \
     --model-arg 'provider={"order":["OpenAI"],"allow_fallbacks":false}' \
     --expect-sha256 <draw sha256>
 ```
@@ -234,9 +234,11 @@ not from anything Inspect prints or logs.
 
 The design's second-judge check runs on a **491-conversation subsample**,
 not a second full draw: the rank-0 conversation of every task, at an
-estimated **~$0.20** rather than another ~$9. This is deliberately cheap and
+estimated **~$7** rather than another full run -- terra bills $1.00/$6.00
+per 1M against luna's $0.10/$0.60, so this slice is not as cheap as its
+sample count suggests. This is deliberately cheap and
 deliberately pre-registered — it is fixed now, not chosen after seeing
-luna-pro's labels.
+the primary judge's labels.
 
 That subsample is a literal prefix of the draw file, not a separate sample.
 `h2-draw`'s round-robin ordering places rank 0 first for every task, then
@@ -268,7 +270,7 @@ Then compare the two judges:
 
 ```bash
 uv run python scripts/compare_judges.py \
-    out/h2_labels__openrouter-openai-gpt-5.6-luna-pro__ee587f1ca019.jsonl \
+    out/h2_labels__openrouter-openai-gpt-5.6-luna__ee587f1ca019.jsonl \
     out/h2_labels__openrouter-openai-gpt-5.6-terra__ee587f1ca019.jsonl \
     --sample out/h2_sample.jsonl
 ```
@@ -282,7 +284,7 @@ those don't need the draw at all, which is exactly what makes the mistake
 easy to miss.
 
 The comparison runs over the intersection: every rank-0 `sample_id` labelled
-by both judges, which should be all 491 as long as luna-pro's full run
+by both judges, which should be all 491 as long as luna's full run
 covered the whole draw (`compare_judges.py` reports the intersection size
 and any drop from `parse_error` on either side before anything else).
 
@@ -299,7 +301,7 @@ correlation.
 
 ```bash
 uv run h2-analyze \
-    --labels out/h2_labels__openrouter-openai-gpt-5.6-luna-pro__ee587f1ca019.jsonl \
+    --labels out/h2_labels__openrouter-openai-gpt-5.6-luna__ee587f1ca019.jsonl \
     --out out/h2_results.json
 ```
 
@@ -395,7 +397,7 @@ What the output means:
 
 ```bash
 uv run h2-analyze \
-    --labels out/h2_labels__openrouter-openai-gpt-5.6-luna-pro__ee587f1ca019.jsonl \
+    --labels out/h2_labels__openrouter-openai-gpt-5.6-luna__ee587f1ca019.jsonl \
     --quota 50 \
     --out out/h2_results_k50.json
 ```

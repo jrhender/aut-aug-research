@@ -38,10 +38,34 @@ This spec inherits a working instrument. Nothing here re-opens it.
   `renderer_version` `1.0.0`, `temperature` 0.0. Editing the prompt asset between
   runs would make a model difference and an instrument difference
   indistinguishable (classifier spec §8.6).
-- **The judge is pre-registered.** `openrouter/openai/gpt-5.6-luna-pro` is H2's
-  judge; `gpt-5.6-terra` is the sensitivity check. Decided 2026-08-10 on
-  judge-vs-judge evidence alone (raw agreement 93.2%, Cohen's κ 0.876), which
-  needed no rater time and spent no pre-registration.
+- **The judge is pre-registered.** `openrouter/openai/gpt-5.6-luna` is H2's
+  judge; `gpt-5.6-terra` is the sensitivity check.
+
+  **Amended 2026-08-11 — the judge was `gpt-5.6-luna-pro` until this date.**
+  The original choice was taken on judge-vs-judge evidence alone (luna-pro
+  against terra: raw agreement 93.2%, Cohen's κ 0.876), which needed no rater
+  time and spent no pre-registration. The switch to `luna` is a cost decision:
+  a luna-pro run measured $0.00134/sample against the dashboard, putting the
+  full draw near $30, and `luna` bills materially less for the same prompts on
+  an identical rate card ($0.10/$0.60 per 1M for both).
+
+  **Why this is not model shopping.** No H2 outcome existed when the switch was
+  made — no per-task share, no ρ, no ceiling had been computed on any judge's
+  labels. What had been seen was a parse-error rate (0/8,373, luna-pro) and a
+  20-sample label comparison, neither of which is the quantity H2 tests. The
+  decision is recorded here, before any H2 statistic is produced, so it can be
+  audited against that claim.
+
+  **What the switch costs, and how it is repaid.** H1's adequacy evidence — the
+  reason the classifier may be pointed at non-Claude transcripts at all — was
+  established against luna-pro (`reveal_run_id` `XJD4hcudThF7XaRDExMiAj`, rated
+  by `alice`). It does not transfer to `luna`. **H1 is therefore being re-run
+  against `luna`**, restoring the chain rather than spending it, and H2's
+  results must be read against that re-run rather than against the original.
+  A 20-sample comparison of the two judges agreed on 17/20, with two of the
+  three disagreements crossing the automation/augmentation boundary — thin
+  evidence, but pointed at exactly the axis H2 measures, which is a further
+  reason the re-run matters.
 - **The backend is pinned.** `provider={"order":["OpenAI"],"allow_fallbacks":false}`.
   `allow_fallbacks: false` is the load-bearing half; an `order` preference alone
   is a hint, not a pin.
@@ -245,8 +269,8 @@ checked downstream exactly as `run_config['sample_sha256']` is for H1.
 ```bash
 uv run h1-classify \
     --sample out/h2_sample.jsonl \
-    --out out/h2_labels__openrouter-openai-gpt-5.6-luna-pro__ee587f1ca019.jsonl \
-    --model openrouter/openai/gpt-5.6-luna-pro \
+    --out out/h2_labels__openrouter-openai-gpt-5.6-luna__ee587f1ca019.jsonl \
+    --model openrouter/openai/gpt-5.6-luna \
     --model-arg 'provider={"order":["OpenAI"],"allow_fallbacks":false}'
 ```
 
@@ -269,9 +293,11 @@ Three things scale differently at 22,441 samples than at 296:
   real cost from the dashboard.
 
 **Sensitivity judge.** `gpt-5.6-terra` on a pre-registered subsample: the
-rank-0 conversation of every task, i.e. 491 conversations, ~$0.20. This is a
-nested prefix by construction (§6.2), needs no second draw, and is fixed now
-rather than chosen after seeing luna-pro's labels.
+rank-0 conversation of every task, i.e. 491 conversations. This is a nested
+prefix by construction (§6.2), needs no second draw, and is fixed now rather
+than chosen after seeing the primary judge's labels. Note terra bills
+$1.00/$6.00 per 1M against luna's $0.10/$0.60, so 491 conversations cost
+roughly $7, not the ~$0.20 an earlier draft assumed.
 
 ## 8. The statistic
 
