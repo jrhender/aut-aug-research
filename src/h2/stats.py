@@ -119,11 +119,12 @@ def spearman_brown(r: float, factor: float = 2.0) -> float:
     """Step a correlation up from half-length to full-length.
 
     Singular at r = -1/(factor-1) (r = -1 for the default factor of 2), where
-    the stepped-up value is undefined rather than merely large. On the full
-    sample this is a measure-zero event not worth guarding; under bootstrap
-    resampling at small k it is not, since a resample can land on an exact
-    half-correlation of -1. Raising ValueError there lets a caller treat it
-    the same as any other degenerate resample rather than crashing on it.
+    the stepped-up value is undefined rather than merely large. The guard
+    below is defensive only: `split_half_reliability`, the sole caller, never
+    reaches it because it floors at zero for every r <= 0. Stepping up a
+    negative correlation is not a meaningful operation, so callers wanting a
+    reliability should go through that function rather than guarding the pole
+    themselves.
     """
     denom = 1 + (factor - 1) * r
     if denom <= 0:
@@ -132,8 +133,26 @@ def spearman_brown(r: float, factor: float = 2.0) -> float:
 
 
 def split_half_reliability(halves: list[tuple[float, float]]) -> float:
-    """Reliability of the per-task share, from its two half-depth estimates."""
-    return spearman_brown(spearman(halves))
+    """Reliability of the per-task share, from its two half-depth estimates.
+
+    Floored at zero, which also bounds the whole function in [0, 1].
+
+    A reliability is a variance ratio and cannot be negative; a negative
+    half-correlation is a sampling artifact meaning the two halves found no
+    shared signal, and the convention is to report that as zero. Stepping it
+    up instead would leave the scale entirely -- a half-correlation of -0.6
+    maps to -3.0.
+
+    The floor matters most under bootstrap resampling, where it closes a
+    two-sided fault at the Spearman-Brown pole. Raising at exactly r = -1 (the
+    only place the formula is singular) made the resample degenerate and
+    skipped, truncating the lower tail, while r = -0.999 sailed through at
+    -1998.0 and dragged the interval the other way. Flooring removes both: for
+    r > 0, `2r/(1+r)` already lies in (0, 1], so no resample can escape the
+    scale and none has to be discarded.
+    """
+    r = spearman(halves)
+    return spearman_brown(r) if r > 0 else 0.0
 
 
 def reliability_ci(

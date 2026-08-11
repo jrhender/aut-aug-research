@@ -304,8 +304,24 @@ uv run h2-analyze \
 ```
 
 `--sample` defaults to `out/h2_sample.jsonl` and `--quota` defaults to the
-pre-registered floor (25) — the primary test needs neither flag. What the
-output means:
+pre-registered floor (25) — the primary test needs neither flag.
+
+**`h2-analyze` verifies that the labels were produced against the draw it is
+analysing**, and refuses to run when they were not. It compares the
+`draw_sha256` in the label file's header — written there by `h1-classify` —
+against the SHA-256 of `--sample`, and exits naming both hashes on a
+mismatch. That failure is the guard working, not a nuisance: labels and draw
+join on `sample_id`, so a mismatched pair does not error naturally, it
+silently correlates whatever ids happen to overlap and reports a number for
+the wrong sample.
+
+If you hit it, the fix is to pass the draw the labels were actually made
+against — not to silence the check. `--no-verify-hash` exists for fixtures
+and hand-built slices (the rank-0 sensitivity file above is one), and using
+it on a real analysis discards the only evidence tying a published rho to a
+pre-registered draw.
+
+What the output means:
 
 - **`rho`, `ci95`** — Spearman correlation between our per-task
   augmentation share and AEI's published share, over the tasks present on
@@ -343,6 +359,14 @@ output means:
   `reliability_ci95` is `null` whenever `reliability` itself is `null`; the
   accompanying `reliability_ci95_n_skipped` (same meaning as `ci95_n_skipped`
   above) is present only alongside a real interval.
+
+  **A reliability of exactly `0.0` is a real result, not a missing one.** It
+  means the two halves came back anti-correlated — no shared signal — and it
+  is reported as zero because a reliability is a variance ratio that cannot
+  be negative. Expect it to show up occasionally in the bootstrap tail rather
+  than in the point estimate; when it *is* the point estimate, the instrument
+  found nothing and `rho_corrected` will be `null` rather than a large
+  number.
 - **`rho_corrected`** — `rho` divided by `sqrt(reliability)`, i.e. the
   attenuation-corrected estimate; `null` if `ceiling.reliability` is `null`
   or non-positive. This corrects for measurement error on our side only —

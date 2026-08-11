@@ -83,6 +83,34 @@ def test_split_half_reliability_is_the_stepped_up_half_correlation():
     assert split_half_reliability(halves) == pytest.approx(0.75)
 
 
+def test_a_negative_half_correlation_floors_the_reliability_at_zero():
+    # x ranks [1,2,3,4] against y ranks [3,4,1,2] gives rho = -0.6. Stepping
+    # that up would give 2(-0.6)/(1-0.6) = -3.0 -- outside [0,1] and not a
+    # reliability at all. Anti-correlated halves mean the instrument found no
+    # shared signal, which is a reliability of zero.
+    halves = [(1.0, 3.0), (2.0, 4.0), (3.0, 1.0), (4.0, 2.0)]
+    assert split_half_reliability(halves) == 0.0
+
+
+def test_perfectly_anticorrelated_halves_are_zero_not_an_error():
+    # rho = -1 is the Spearman-Brown pole. It used to raise, which made the
+    # bootstrap skip the resample -- truncating the lower tail while nearby
+    # values like rho = -0.999 were kept at -1998.0. Both directions are now
+    # closed by flooring instead of raising.
+    halves = [(1.0, 4.0), (2.0, 3.0), (3.0, 2.0), (4.0, 1.0)]
+    assert split_half_reliability(halves) == 0.0
+
+
+def test_reliability_stays_within_zero_and_one_across_the_range():
+    # The property the bootstrap depends on: no resample can produce a value
+    # outside [0,1], so reliability_ci95 cannot be dragged by an explosive
+    # tail near the pole.
+    for y in ([4.0, 3.0, 2.0, 1.0], [3.0, 4.0, 1.0, 2.0], [2.0, 1.0, 4.0, 3.0],
+              [1.0, 2.0, 3.0, 4.0], [1.0, 3.0, 2.0, 4.0]):
+        halves = list(zip([1.0, 2.0, 3.0, 4.0], y))
+        assert 0.0 <= split_half_reliability(halves) <= 1.0
+
+
 def test_attenuation_correction_divides_by_the_root_of_reliability():
     # 0.6 / sqrt(0.9) = 0.632456, by hand -- not the same expression as the
     # implementation, so a wrong divisor in attenuation_corrected would show
