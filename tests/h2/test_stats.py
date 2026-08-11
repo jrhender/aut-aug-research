@@ -51,10 +51,11 @@ def test_spearman_brown_steps_a_half_length_correlation_up():
 
 
 def test_split_half_reliability_is_the_stepped_up_half_correlation():
-    halves = [(10.0, 12.0), (20.0, 19.0), (30.0, 33.0), (40.0, 38.0)]
-    assert split_half_reliability(halves) == pytest.approx(
-        spearman_brown(spearman(halves))
-    )
+    # Use a fixture with rank inversion: one pair swaps x,y order.
+    # Spearman's rho = 0.6 (x=[1,2,3,4], y ranks=[2,1,4,3]; correlation = 3/5)
+    # Spearman-Brown(0.6) = 2*0.6/(1+0.6) = 1.2/1.6 = 0.75
+    halves = [(1.0, 2.0), (2.0, 1.0), (3.0, 4.0), (4.0, 3.0)]
+    assert split_half_reliability(halves) == pytest.approx(0.75)
 
 
 def test_attenuation_correction_divides_by_the_root_of_reliability():
