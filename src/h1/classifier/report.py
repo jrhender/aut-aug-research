@@ -30,6 +30,17 @@ def _turn_bucket(n_turns) -> str:
     raise AssertionError("unreachable: the last bucket is open-ended")
 
 
+def _gwa_label(gwa) -> str:
+    """Display form of a GWA group key.
+
+    Spelled out rather than `str(gwa)`, which would render the null group as
+    "None" -- indistinguishable at a glance from the `None` label, which is a
+    substantive AEI classification and the one value in this vocabulary that
+    must never be confused with an absence.
+    """
+    return "(no GWA)" if gwa is None else str(gwa)
+
+
 def _tally(records, key) -> dict:
     groups: dict[str, dict] = {}
     for record in records:
@@ -69,12 +80,20 @@ def format_report(report: dict) -> str:
         lines.append(
             f"    {bucket:>6}  {cell['n_parse_error']:>3}/{cell['n']:<4} {cell['rate']:.1%}"
         )
+    # A draw that is not stratified by GWA leaves gwa_id null -- H2's draw is
+    # stratified by task and carries no GWA at all. `sample_metadata` fills
+    # missing fields with None rather than raising, so those runs arrive here
+    # with a single None-keyed group. Both the sort key and the width spec have
+    # to survive that: this report prints *before* write_labels, so a TypeError
+    # here discards a completed run's labels entirely, which at H2's scale is an
+    # hour and ~$9 lost to a formatting call, with no resume.
     worst = sorted(
-        report["by_gwa"].items(), key=lambda kv: (-kv[1]["rate"], kv[0])
+        report["by_gwa"].items(), key=lambda kv: (-kv[1]["rate"], _gwa_label(kv[0]))
     )[:5]
     lines.append("  worst GWAs:")
     for gwa, cell in worst:
         lines.append(
-            f"    {gwa:>12}  {cell['n_parse_error']:>3}/{cell['n']:<4} {cell['rate']:.1%}"
+            f"    {_gwa_label(gwa):>12}  {cell['n_parse_error']:>3}/"
+            f"{cell['n']:<4} {cell['rate']:.1%}"
         )
     return "\n".join(lines)

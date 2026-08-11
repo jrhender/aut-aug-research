@@ -86,3 +86,20 @@ def test_format_report_mentions_the_rate_and_the_worst_bucket():
     text = format_report(parse_error_report(records))
     assert "parse_error" in text
     assert "11+" in text
+
+
+def test_format_survives_a_draw_with_no_gwa_stratification():
+    """H2's draw is stratified by task and carries no gwa_id at all.
+
+    `sample_metadata` fills absent fields with None rather than raising, so
+    such a run reaches the report with one None-keyed GWA group. This report
+    prints BEFORE write_labels in cli.py, so a TypeError here throws away a
+    completed run's labels -- at H2's 22,441 samples that is an hour and ~$9
+    lost to a formatting call, and there is no resume.
+    """
+    records = _records([("Learning", 2, None), (PARSE_ERROR, 5, None)])
+    text = format_report(parse_error_report(records, threshold=1.0))
+    assert "(no GWA)" in text
+    # Not "None": that is a substantive AEI label, and the one value here that
+    # must never read as an absence.
+    assert "None" not in text
