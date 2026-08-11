@@ -23,6 +23,7 @@ dependencies = [
 [project.scripts]
 h1-classify = "h1.classifier.cli:cli"
 h1-import-labels = "h1.import_cli:cli"
+h2-draw = "h2.sampler:main"
 
 [dependency-groups]
 dev = ["pytest>=8.3", "httpx>=0.27"]
