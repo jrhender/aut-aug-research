@@ -17,10 +17,9 @@ This leaves room for influencing the mode that workers use within a given AI dep
 AI may have a transformative effect on the economy over the next 10 years, particularly on labour markets.
 AI may bring risks, such as large-scale job displacement, as well as opportunities such as major gains in living standards[^1].
 One way that we might hope to guide the effect of AI on labour markets is by influencing whether workers interact with AI in an augmentative or automative mode.
+To guide these efforts, a useful question is to what extent interaction mode is a property of the task vs depending on features of the deployment such as the model or coding harness used.
 
 ## Is interaction mode a feature of the task?
-
-To guide these efforts, a useful question is to what extent interaction mode is a property of the task vs depending on features of the deployment such as the model or coding harness used.
 
 One previous study which has analyzed the interfacion modes with AI is the Anthropic Economic Index (AEI).
 The AEI analyzes the economic impacts of Claude and has published reports periodically, most recently publishing May 2026 data.
@@ -33,7 +32,8 @@ For this study the WildChat dataset was used because classifications of the chat
 Every O*NET task with at least 25 WildChat conversations that AEI also publishes was included for a total 491 tasks.
 
 For the classifier, an LLM judge was given the same prompt as was used by AEI to classify a sample of WildChat conversations into one of five modes:
-Directive and Feedback Loop are automative; Task Iteration, Learning and Validation are augmentative.
+- Directive and Feedback Loop are automative
+- Task Iteration, Learning and Validation are augmentative.
 
 ## Ranking by task finds no effect
 
@@ -51,7 +51,7 @@ The first two rows are reference points calculated from the AEI data.
 The month-to-month figure is AEI's pipeline measuring the same population twice, so it is roughly the ceiling this method reaches when the task really is held fixed.
 The first-party API figure holds the classifier, the period and the vendor constant while the interface and user base is changed, which results in about a third lower correlation.
 
-Against these reference points, the correlation between Wildchat and Claude.ai was much weaker, nearly non-existant.
+Against these reference points, the correlation between Wildchat and Claude.ai was much weaker, nearly non-existent.
 The confidence interval contains 0 and is quite narrow, indicating a null result.
 
 Because the three correlations are measured over different sets of tasks, I repeated all three using only tasks covered by the WildChat draw.

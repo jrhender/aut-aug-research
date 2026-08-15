@@ -225,6 +225,16 @@ whatever fraction of $9 the dead run burned, plus the same again on the
 re-run. There is no partial credit: Inspect's `.eval` keeps the partial log,
 but the label file is only written at the end, all at once.
 
+This is not hypothetical. The luna-pro run died at 8,373 of 22,441 samples on
+2026-08-11 with 402 errors, and the whole draw was re-run from scratch under
+`luna`. Two things about that are worth carrying forward. The label file *was*
+written despite the failure — `h1-classify` writes before it exits non-zero,
+because exit 1 means "do not import this", not "there is nothing to diagnose" —
+which is the only reason those 8,373 labels survived to serve as the second
+judge. And rename a dead file to say so: the name
+`h2_labels-ABANDONED-402-incomplete-8373of22441.jsonl` is why a partial run
+cannot later be mistaken for a complete one at a glance.
+
 **Never cost a run from its `.eval` log.** OpenRouter's token accounting for
 these models is unreliable — one run reported 3 input tokens for a
 192,950-character prompt. Read actual cost from the OpenRouter dashboard,
@@ -232,13 +242,68 @@ not from anything Inspect prints or logs.
 
 ## Sensitivity judge
 
+**The second-judge check that ran is not the one §7 pre-registered.** The
+design fixes `gpt-5.6-terra` on the 491 rank-0 conversations; what exists is
+`gpt-5.6-luna-pro` on 8,373 of them. Both are described below — what ran
+first, because that is what the reported number is, then the pre-registered
+procedure, which is still unexecuted and still the right thing to run.
+
+### What ran: luna against luna-pro, 8,373 conversations
+
+`out/h2_judge_comparison_luna_vs_lunapro.txt`, produced 2026-08-11:
+**94.0% raw agreement, Cohen's κ 0.894**, zero `parse_error` on either side.
+
+Its provenance is an accident of the judge amendment, not a plan.
+`gpt-5.6-luna-pro` was H2's pre-registered primary until 2026-08-11 (design
+§1.1); its full run died at 8,373 of 22,441 samples with 402 errors and was
+kept at `out/h2_labels-ABANDONED-402-incomplete-8373of22441.jsonl`. The judge
+was then amended to `luna` on cost grounds, `luna` completed the full draw,
+and the dead run's labels — already paid for, already against the same draw
+hash and the same `ee587f1ca019` prompt — became the second judge.
+
+```bash
+uv run python scripts/compare_judges.py \
+    out/h2_labels__openrouter-openai-gpt-5.6-luna__ee587f1ca019.jsonl \
+    out/h2_labels-ABANDONED-402-incomplete-8373of22441.jsonl \
+    --sample out/h2_sample.jsonl
+```
+
+`--sample` is not optional here; see the note under the terra procedure below
+for what silently goes missing when it is left at its default.
+
+**Two things make this a stronger check than the pre-registered one, and one
+thing makes it weaker. Report all three.**
+
+- It is 17× the conversations (8,373 against 491), so the agreement estimate
+  is far tighter.
+- It is **task-balanced by construction**, not by luck: `h2-draw`'s
+  round-robin ordering means Inspect worked through rank 0 for every task,
+  then rank 1, and so on, so the abandoned run holds ranks 0–14 complete for
+  all 491 tasks and partial coverage of 15–17. Every task is represented, at
+  15–18 conversations each. An abandoned run is not usually a usable
+  subsample; this one is, and only because of the draw's ordering.
+- **`luna` and `luna-pro` are the same model family from the same vendor.**
+  That is the weakness, and it is the whole point of a second judge: terra
+  would have varied the model materially, and this does not. A high κ here
+  bounds within-family instability and says nothing about how a different
+  model family would label the same conversations. Do not report it as
+  though it did.
+
+### What was pre-registered: terra on the 491 rank-0 conversations
+
+**Not run.** Kept here because it remains the check the design asks for, and
+because running it later costs ~$7 and no new draw.
+
 The design's second-judge check runs on a **491-conversation subsample**,
 not a second full draw: the rank-0 conversation of every task, at an
 estimated **~$7** rather than another full run -- terra bills $1.00/$6.00
 per 1M against luna's $0.10/$0.60, so this slice is not as cheap as its
-sample count suggests. This is deliberately cheap and
-deliberately pre-registered — it is fixed now, not chosen after seeing
-the primary judge's labels.
+sample count suggests. This is deliberately cheap and deliberately
+pre-registered — the subsample and the model were both fixed on 2026-08-10,
+before any label existed, so running it late costs nothing in
+pre-registration terms. Do not substitute a different subsample now that the
+primary judge's labels are visible; that is the one way to spend what makes
+this check worth running.
 
 That subsample is a literal prefix of the draw file, not a separate sample.
 `h2-draw`'s round-robin ordering places rank 0 first for every task, then
